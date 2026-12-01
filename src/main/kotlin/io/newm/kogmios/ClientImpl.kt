@@ -22,6 +22,8 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import io.newm.kogmios.exception.KogmiosException
 import io.newm.kogmios.protocols.messages.Cbor
+import io.newm.kogmios.protocols.messages.EvaluateTxParams
+import io.newm.kogmios.protocols.messages.Fields
 import io.newm.kogmios.protocols.messages.HasTransaction
 import io.newm.kogmios.protocols.messages.JsonRpcEnvelope
 import io.newm.kogmios.protocols.messages.JsonRpcErrorResponse
@@ -43,17 +45,27 @@ import io.newm.kogmios.protocols.messages.MsgNextTransaction
 import io.newm.kogmios.protocols.messages.MsgNextTransactionResponse
 import io.newm.kogmios.protocols.messages.MsgQuery
 import io.newm.kogmios.protocols.messages.MsgQueryBlockHeightResponse
+import io.newm.kogmios.protocols.messages.MsgQueryConstitutionResponse
+import io.newm.kogmios.protocols.messages.MsgQueryConstitutionalCommitteeResponse
+import io.newm.kogmios.protocols.messages.MsgQueryDelegateRepresentativesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEpochResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEraStartResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEraSummariesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryGenesisConfigResponse
+import io.newm.kogmios.protocols.messages.MsgQueryGovernanceProposalsResponse
+import io.newm.kogmios.protocols.messages.MsgQueryLedgerTipResponse
 import io.newm.kogmios.protocols.messages.MsgQueryLiveStakeDistributionResponse
 import io.newm.kogmios.protocols.messages.MsgQueryNetworkStartTimeResponse
+import io.newm.kogmios.protocols.messages.MsgQueryNoncesResponse
+import io.newm.kogmios.protocols.messages.MsgQueryOperationalCertificatesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryProjectedRewardsResponse
 import io.newm.kogmios.protocols.messages.MsgQueryProtocolParametersResponse
 import io.newm.kogmios.protocols.messages.MsgQueryRewardAccountSummariesResponse
+import io.newm.kogmios.protocols.messages.MsgQueryRewardsProvenanceResponse
+import io.newm.kogmios.protocols.messages.MsgQueryStakePoolsPerformancesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryStakePoolsResponse
 import io.newm.kogmios.protocols.messages.MsgQueryTipResponse
+import io.newm.kogmios.protocols.messages.MsgQueryTreasuryAndReservesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryUtxoResponse
 import io.newm.kogmios.protocols.messages.MsgRelease
 import io.newm.kogmios.protocols.messages.MsgReleaseMempool
@@ -66,7 +78,10 @@ import io.newm.kogmios.protocols.messages.MsgSubmitTxResponse
 import io.newm.kogmios.protocols.messages.SubmitOrEvalTx
 import io.newm.kogmios.protocols.model.FindIntersect
 import io.newm.kogmios.protocols.model.GenesisEra
+import io.newm.kogmios.protocols.model.GovernanceProposalReference
+import io.newm.kogmios.protocols.model.ParamsDelegateRepresentatives
 import io.newm.kogmios.protocols.model.ParamsGenesisConfig
+import io.newm.kogmios.protocols.model.ParamsGovernanceProposals
 import io.newm.kogmios.protocols.model.ParamsPoolParameters
 import io.newm.kogmios.protocols.model.ParamsProjectedRewards
 import io.newm.kogmios.protocols.model.ParamsRewardAccountSummaries
@@ -77,6 +92,7 @@ import io.newm.kogmios.protocols.model.StakePool
 import io.newm.kogmios.protocols.model.fault.InternalErrorFault
 import io.newm.kogmios.protocols.model.fault.StringFaultData
 import io.newm.kogmios.protocols.model.result.HealthResult
+import io.newm.kogmios.protocols.model.result.UtxoResultItem
 import io.newm.kogmios.serializers.OgmiosJson
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -483,13 +499,36 @@ internal class ClientImpl(
 
     override suspend fun stakePools(
         pools: List<String>,
-        timeoutMs: Long
+        timeoutMs: Long,
+    ): MsgQueryStakePoolsResponse =
+        stakePools(
+            params = ParamsPoolParameters(stakePools = pools.map { StakePool(it) }),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun stakePools(
+        pools: List<String>?,
+        includeStake: Boolean?,
+        timeoutMs: Long,
+    ): MsgQueryStakePoolsResponse =
+        stakePools(
+            params =
+                ParamsPoolParameters(
+                    stakePools = pools?.map { StakePool(it) },
+                    includeStake = includeStake,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun stakePools(
+        params: ParamsPoolParameters,
+        timeoutMs: Long,
     ): MsgQueryStakePoolsResponse {
         assertConnected()
         val message =
             MsgQuery(
                 method = MsgQuery.METHOD_QUERY_LEDGER_STATE_STAKE_POOLS,
-                params = ParamsPoolParameters(pools.map { StakePool(it) }),
+                params = params,
             )
         sendQueue.send(message)
         return coroutineScope {
@@ -543,13 +582,36 @@ internal class ClientImpl(
 
     override suspend fun rewardAccountSummaries(
         stakeAddresses: List<String>,
-        timeoutMs: Long
+        timeoutMs: Long,
+    ): MsgQueryRewardAccountSummariesResponse =
+        rewardAccountSummaries(
+            params = ParamsRewardAccountSummaries(keys = stakeAddresses),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun rewardAccountSummaries(
+        stakeAddresses: List<String>?,
+        scripts: List<String>?,
+        timeoutMs: Long,
+    ): MsgQueryRewardAccountSummariesResponse =
+        rewardAccountSummaries(
+            params =
+                ParamsRewardAccountSummaries(
+                    keys = stakeAddresses,
+                    scripts = scripts,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun rewardAccountSummaries(
+        params: ParamsRewardAccountSummaries,
+        timeoutMs: Long,
     ): MsgQueryRewardAccountSummariesResponse {
         assertConnected()
         val message =
             MsgQuery(
                 method = MsgQuery.METHOD_QUERY_LEDGER_STATE_REWARD_ACCOUNT_SUMMARIES,
-                params = ParamsRewardAccountSummaries(stakeAddresses)
+                params = params,
             )
         sendQueue.send(message)
         return coroutineScope {
@@ -653,7 +715,7 @@ internal class ClientImpl(
 
     override suspend fun utxo(
         params: ParamsUtxo,
-        timeoutMs: Long
+        timeoutMs: Long,
     ): MsgQueryUtxoResponse {
         assertConnected()
         val message =
@@ -665,6 +727,173 @@ internal class ClientImpl(
         return coroutineScope {
             withTimeout(timeoutMs) {
                 message.completableDeferred.await() as MsgQueryUtxoResponse
+            }
+        }
+    }
+
+    override suspend fun constitution(timeoutMs: Long): MsgQueryConstitutionResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_CONSTITUTION,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryConstitutionResponse
+            }
+        }
+    }
+
+    override suspend fun constitutionalCommittee(timeoutMs: Long): MsgQueryConstitutionalCommitteeResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_CONSTITUTIONAL_COMMITTEE,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryConstitutionalCommitteeResponse
+            }
+        }
+    }
+
+    override suspend fun delegateRepresentatives(
+        keys: List<String>?,
+        scripts: List<String>?,
+        timeoutMs: Long,
+    ): MsgQueryDelegateRepresentativesResponse =
+        delegateRepresentatives(
+            params = ParamsDelegateRepresentatives(keys = keys, scripts = scripts),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun delegateRepresentatives(
+        params: ParamsDelegateRepresentatives,
+        timeoutMs: Long,
+    ): MsgQueryDelegateRepresentativesResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_DELEGATE_REPRESENTATIVES,
+                params = params,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryDelegateRepresentativesResponse
+            }
+        }
+    }
+
+    override suspend fun governanceProposals(
+        proposals: List<GovernanceProposalReference>?,
+        timeoutMs: Long,
+    ): MsgQueryGovernanceProposalsResponse =
+        governanceProposals(
+            params = ParamsGovernanceProposals(proposals = proposals),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun governanceProposals(
+        params: ParamsGovernanceProposals,
+        timeoutMs: Long,
+    ): MsgQueryGovernanceProposalsResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_GOVERNANCE_PROPOSALS,
+                params = params,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryGovernanceProposalsResponse
+            }
+        }
+    }
+
+    override suspend fun nonces(timeoutMs: Long): MsgQueryNoncesResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_NONCES,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryNoncesResponse
+            }
+        }
+    }
+
+    override suspend fun operationalCertificates(timeoutMs: Long): MsgQueryOperationalCertificatesResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_OPERATIONAL_CERTIFICATES,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryOperationalCertificatesResponse
+            }
+        }
+    }
+
+    override suspend fun rewardsProvenance(timeoutMs: Long): MsgQueryRewardsProvenanceResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_REWARDS_PROVENANCE,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryRewardsProvenanceResponse
+            }
+        }
+    }
+
+    override suspend fun stakePoolsPerformances(timeoutMs: Long): MsgQueryStakePoolsPerformancesResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_STAKE_POOLS_PERFORMANCES,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryStakePoolsPerformancesResponse
+            }
+        }
+    }
+
+    override suspend fun ledgerTip(timeoutMs: Long): MsgQueryLedgerTipResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_TIP,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryLedgerTipResponse
+            }
+        }
+    }
+
+    override suspend fun treasuryAndReserves(timeoutMs: Long): MsgQueryTreasuryAndReservesResponse {
+        assertConnected()
+        val message =
+            MsgQuery(
+                method = MsgQuery.METHOD_QUERY_LEDGER_STATE_TREASURY_AND_RESERVES,
+            )
+        sendQueue.send(message)
+        return coroutineScope {
+            withTimeout(timeoutMs) {
+                message.completableDeferred.await() as MsgQueryTreasuryAndReservesResponse
             }
         }
     }
@@ -722,9 +951,21 @@ internal class ClientImpl(
         }
     }
 
-    override suspend fun nextTransaction(timeoutMs: Long): MsgNextTransactionResponse {
+    override suspend fun nextTransaction(timeoutMs: Long): MsgNextTransactionResponse =
+        nextTransaction(
+            includeAllFields = true,
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun nextTransaction(
+        includeAllFields: Boolean,
+        timeoutMs: Long,
+    ): MsgNextTransactionResponse {
         assertConnected()
-        val message = MsgNextTransaction()
+        val message =
+            MsgNextTransaction(
+                params = if (includeAllFields) Fields("all") else Fields(fields = null),
+            )
         sendQueue.send(message)
         return coroutineScope {
             withTimeout(timeoutMs) {
@@ -777,12 +1018,27 @@ internal class ClientImpl(
 
     override suspend fun evaluate(
         tx: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+    ): MsgEvaluateTxResponse =
+        evaluate(
+            tx = tx,
+            additionalUtxo = null,
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun evaluate(
+        tx: String,
+        additionalUtxo: List<UtxoResultItem>?,
+        timeoutMs: Long,
     ): MsgEvaluateTxResponse {
         assertConnected()
         val message =
             MsgEvaluateTx(
-                params = SubmitOrEvalTx(Cbor(tx)),
+                params =
+                    EvaluateTxParams(
+                        transaction = Cbor(tx),
+                        additionalUtxo = additionalUtxo,
+                    ),
             )
         sendQueue.send(message)
         return coroutineScope {
