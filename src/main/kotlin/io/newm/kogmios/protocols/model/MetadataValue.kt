@@ -8,22 +8,24 @@ import java.math.BigInteger
 
 sealed interface MetadataValue
 
-class MetadataMap :
-    MetadataValue,
-    MutableMap<MetadataValue, MetadataValue> by mutableMapOf() {
-    override fun equals(other: Any?): Boolean = this === other || other is MetadataMap
+class MetadataMap(
+    private val delegate: MutableMap<MetadataValue, MetadataValue> = mutableMapOf(),
+) : MetadataValue,
+    MutableMap<MetadataValue, MetadataValue> by delegate {
+    override fun equals(other: Any?): Boolean = this === other || (other is MetadataMap && delegate == other.delegate)
 
-    override fun hashCode(): Int = javaClass.hashCode()
+    override fun hashCode(): Int = delegate.hashCode()
 
     override fun toString(): String = "MetadataMap(${entries.joinToString { "{${it.key}:${it.value}}" }})"
 }
 
-class MetadataList :
-    MetadataValue,
-    MutableList<MetadataValue> by mutableListOf() {
-    override fun equals(other: Any?): Boolean = this === other || other is MetadataList
+class MetadataList(
+    private val delegate: MutableList<MetadataValue> = mutableListOf(),
+) : MetadataValue,
+    MutableList<MetadataValue> by delegate {
+    override fun equals(other: Any?): Boolean = this === other || (other is MetadataList && delegate == other.delegate)
 
-    override fun hashCode(): Int = javaClass.hashCode()
+    override fun hashCode(): Int = delegate.hashCode()
 
     override fun toString(): String = "MetadataList([${joinToString()}])"
 }
