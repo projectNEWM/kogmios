@@ -30,10 +30,30 @@ interface TxSubmitClient : Client {
     ): MsgEvaluateTxResponse
 }
 
+fun createTxSubmitClient(context: InteractionContext): TxSubmitClient = TxSubmitClientImpl(context.asInternal())
+
+@Deprecated(
+    message = "Create a shared InteractionContext via createInteractionContext(...) and pass it to createTxSubmitClient(context).",
+    replaceWith =
+        ReplaceWith(
+            "createTxSubmitClient(createInteractionContext(websocketHost, websocketPort, secure, ogmiosCompact, loggerName = loggerName))",
+        ),
+)
 fun createTxSubmitClient(
     websocketHost: String,
     websocketPort: Int,
     secure: Boolean = false,
     ogmiosCompact: Boolean = false,
     loggerName: String? = null,
-): TxSubmitClient = ClientImpl(websocketHost, websocketPort, secure, ogmiosCompact, loggerName)
+): TxSubmitClient =
+    TxSubmitClientImpl(
+        context =
+            InteractionContextImpl(
+                websocketHost = websocketHost,
+                websocketPort = websocketPort,
+                secure = secure,
+                ogmiosCompact = ogmiosCompact,
+                loggerName = loggerName,
+            ),
+        ownsContext = true,
+    )

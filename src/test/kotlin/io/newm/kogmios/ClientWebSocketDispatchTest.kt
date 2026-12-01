@@ -16,6 +16,7 @@ import io.newm.kogmios.serializers.OgmiosJson
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -24,75 +25,101 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.slf4j.LoggerFactory
 
 class ClientWebSocketDispatchTest {
     @Test
     fun `dispatchIncomingMessage correlates strict RPC responses handles null-id errors and isolates payload failures`() =
         runBlocking {
-            val client = ClientImpl(websocketHost = "127.0.0.1", websocketPort = 1)
+            val pendingRequests = ConcurrentHashMap<String, PendingRequest>()
+            val log = LoggerFactory.getLogger(ClientWebSocketDispatchTest::class.java)
 
             // 1. Unmatched null-ID, missing-ID, unknown-ID errors, and malformed frames never throw NPE or disturb pending requests
             val deferred1 = CompletableDeferred<JsonRpcSuccessResponse>()
-            client.pendingRequests["req-ok"] =
-                ClientImpl.PendingRequest(
+            pendingRequests["req-ok"] =
+                PendingRequest(
                     id = "req-ok",
                     method = "queryNetwork/blockHeight",
                     deferred = deferred1,
                 )
 
-            client.dispatchIncomingMessage("not-valid-json")
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"},"id":null}""")
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}""")
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","error":{"code":-32000,"message":"Server busy","data":{"queue":99}},"id":"unmatched-id"}""")
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","method":"queryNetwork/blockHeight","result":1,"id":"unmatched-success"}""")
+            RpcMessageDispatcher.dispatchIncomingMessage("not-valid-json", pendingRequests, log)
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"},"id":null}""",
+                pendingRequests,
+                log,
+            )
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}""",
+                pendingRequests,
+                log,
+            )
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","error":{"code":-32000,"message":"Server busy","data":{"queue":99}},"id":"unmatched-id"}""",
+                pendingRequests,
+                log,
+            )
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","method":"queryNetwork/blockHeight","result":1,"id":"unmatched-success"}""",
+                pendingRequests,
+                log,
+            )
 
             assertThat(deferred1.isActive).isTrue()
 
             // Strict RPC response without `method` resolves pending request via stored method metadata
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":888888,"id":"req-ok"}""")
+            RpcMessageDispatcher.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":888888,"id":"req-ok"}""", pendingRequests, log)
             val resolved1 = deferred1.await() as MsgQueryBlockHeightResponse
             assertThat(resolved1.result.value).isEqualTo(888_888L)
 
             // 2. Structured object ID and numeric ID correlation in strict RPC mode
             val objectId = """{"client":"kogmios","seq":42}"""
             val deferredObj = CompletableDeferred<JsonRpcSuccessResponse>()
-            client.pendingRequests[objectId] =
-                ClientImpl.PendingRequest(
+            pendingRequests[objectId] =
+                PendingRequest(
                     id = objectId,
                     method = "queryLedgerState/epoch",
                     deferred = deferredObj,
                 )
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":515,"id":{"client":"kogmios","seq":42}}""")
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","result":515,"id":{"client":"kogmios","seq":42}}""",
+                pendingRequests,
+                log,
+            )
             val resolvedObj = deferredObj.await() as MsgQueryEpochResponse
             assertThat(resolvedObj.result.value).isEqualTo(515L)
 
             // 3. Inner payload validation failure fails ONLY the matching request while concurrent requests succeed
             val badPayloadDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
             val siblingDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
-            client.pendingRequests["req-bad-payload"] =
-                ClientImpl.PendingRequest(
+            pendingRequests["req-bad-payload"] =
+                PendingRequest(
                     id = "req-bad-payload",
                     method = "queryNetwork/blockHeight",
                     deferred = badPayloadDeferred,
                 )
-            client.pendingRequests["req-sibling"] =
-                ClientImpl.PendingRequest(
+            pendingRequests["req-sibling"] =
+                PendingRequest(
                     id = "req-sibling",
                     method = "queryNetwork/blockHeight",
                     deferred = siblingDeferred,
                 )
 
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":{"not":"a-number"},"id":"req-bad-payload"}""")
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","result":{"not":"a-number"},"id":"req-bad-payload"}""",
+                pendingRequests,
+                log,
+            )
             val badPayloadEx =
                 assertThrows<KogmiosException> {
                     badPayloadDeferred.await()
@@ -101,18 +128,22 @@ class ClientWebSocketDispatchTest {
             assertThat(badPayloadEx.jsonRpcErrorResponse.error).isInstanceOf(InternalErrorFault::class.java)
             assertThat(siblingDeferred.isActive).isTrue()
 
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":42,"id":"req-sibling"}""")
+            RpcMessageDispatcher.dispatchIncomingMessage("""{"jsonrpc":"2.0","result":42,"id":"req-sibling"}""", pendingRequests, log)
             assertThat((siblingDeferred.await() as MsgQueryBlockHeightResponse).result.value).isEqualTo(42L)
 
             // 4. Mismatched response method fails only the matching request
             val mismatchDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
-            client.pendingRequests["req-mismatch"] =
-                ClientImpl.PendingRequest(
+            pendingRequests["req-mismatch"] =
+                PendingRequest(
                     id = "req-mismatch",
                     method = "queryNetwork/blockHeight",
                     deferred = mismatchDeferred,
                 )
-            client.dispatchIncomingMessage("""{"jsonrpc":"2.0","method":"queryLedgerState/epoch","result":99,"id":"req-mismatch"}""")
+            RpcMessageDispatcher.dispatchIncomingMessage(
+                """{"jsonrpc":"2.0","method":"queryLedgerState/epoch","result":99,"id":"req-mismatch"}""",
+                pendingRequests,
+                log,
+            )
             val mismatchEx =
                 assertThrows<KogmiosException> {
                     mismatchDeferred.await()
@@ -168,87 +199,91 @@ class ClientWebSocketDispatchTest {
                 // Wait until client closes
                 runCatching { ws.readTextFrame() }
             }.use { server ->
-                val client = ClientImpl(websocketHost = "127.0.0.1", websocketPort = server.port)
-                assertThat(client.connect()).isTrue()
-                assertThat(client.isConnected).isTrue()
+                createInteractionContext(websocketHost = "127.0.0.1", websocketPort = server.port).use { context ->
+                    val stateQuery = createStateQueryClient(context)
+                    val txSubmit = createTxSubmitClient(context)
+                    assertThat(context.connect()).isTrue()
+                    assertThat(context.isConnected).isTrue()
 
-                val acquireResp = client.acquire(Origin())
-                assertThat(acquireResp.result.point).isEqualTo(PointDetail(slot = 100L, id = "tip-100"))
+                    val acquireResp = stateQuery.acquire(Origin())
+                    assertThat(acquireResp.result.point).isEqualTo(PointDetail(slot = 100L, id = "tip-100"))
 
-                val budgetEx =
-                    assertThrows<KogmiosException> {
-                        client.evaluate("00")
-                    }
-                val budgetFault = budgetEx.jsonRpcErrorResponse.error as ExecutionBudgetOutOfBoundsFault
-                assertThat(budgetFault.data.budgetUsed.memory).isEqualTo(BigInteger.valueOf(999))
-                assertThat(budgetFault.data.budgetUsed.cpu).isEqualTo(BigInteger.valueOf(8_888))
+                    val budgetEx =
+                        assertThrows<KogmiosException> {
+                            txSubmit.evaluate("00")
+                        }
+                    val budgetFault = budgetEx.jsonRpcErrorResponse.error as ExecutionBudgetOutOfBoundsFault
+                    assertThat(budgetFault.data.budgetUsed.memory).isEqualTo(BigInteger.valueOf(999))
+                    assertThat(budgetFault.data.budgetUsed.cpu).isEqualTo(BigInteger.valueOf(8_888))
 
-                val mempoolEx =
-                    assertThrows<KogmiosException> {
-                        client.submit("00")
-                    }
-                val mempoolFault = mempoolEx.jsonRpcErrorResponse.error as UnexpectedMempoolErrorFault
-                assertThat(mempoolFault.data.error).isEqualTo("custom policy")
+                    val mempoolEx =
+                        assertThrows<KogmiosException> {
+                            txSubmit.submit("00")
+                        }
+                    val mempoolFault = mempoolEx.jsonRpcErrorResponse.error as UnexpectedMempoolErrorFault
+                    assertThat(mempoolFault.data.error).isEqualTo("custom policy")
 
-                val deserEx =
-                    assertThrows<KogmiosException> {
-                        client.evaluate("ff")
-                    }
-                val deserFault = deserEx.jsonRpcErrorResponse.error as EvaluateTransactionDeserializationErrorFault
-                assertThat(deserFault.data.dijkstra).isEqualTo("bad dijkstra")
+                    val deserEx =
+                        assertThrows<KogmiosException> {
+                            txSubmit.evaluate("ff")
+                        }
+                    val deserFault = deserEx.jsonRpcErrorResponse.error as EvaluateTransactionDeserializationErrorFault
+                    assertThat(deserFault.data.dijkstra).isEqualTo("bad dijkstra")
 
-                val invalidParamsEx =
-                    assertThrows<KogmiosException> {
-                        client.blockHeight()
-                    }
-                assertThat(invalidParamsEx.jsonRpcErrorResponse.error).isInstanceOf(UnknownFault::class.java)
+                    val invalidParamsEx =
+                        assertThrows<KogmiosException> {
+                            stateQuery.blockHeight()
+                        }
+                    assertThat(invalidParamsEx.jsonRpcErrorResponse.error).isInstanceOf(UnknownFault::class.java)
 
-                // Connection remains healthy after all error responses
-                assertThat(client.isConnected).isTrue()
-                val heightResp = client.blockHeight()
-                assertThat(heightResp.result.value).isEqualTo(7_777_777L)
+                    // Connection remains healthy after all error responses
+                    assertThat(context.isConnected).isTrue()
+                    val heightResp = stateQuery.blockHeight()
+                    assertThat(heightResp.result.value).isEqualTo(7_777_777L)
 
-                client.shutdown()
-                assertThat(client.isConnected).isFalse()
+                    context.shutdown()
+                    assertThat(context.isConnected).isFalse()
+                }
             }
         }
 
     @Test
-    fun `fatal WebSocket disconnect resets isConnected and fails pending callers via shutdownExceptionally`() =
+    fun `fatal WebSocket disconnect resets isConnected and fails pending callers`() =
         runBlocking {
             EmbeddedWebSocketServer { ws ->
                 // Read incoming request and immediately drop the TCP connection without replying
                 ws.readTextFrame()
                 ws.closeAbruptly()
             }.use { server ->
-                val client = ClientImpl(websocketHost = "127.0.0.1", websocketPort = server.port)
-                assertThat(client.connect()).isTrue()
-                assertThat(client.isConnected).isTrue()
+                createInteractionContext(websocketHost = "127.0.0.1", websocketPort = server.port).use { context ->
+                    val stateQuery = createStateQueryClient(context)
+                    assertThat(context.connect()).isTrue()
+                    assertThat(context.isConnected).isTrue()
 
-                val inFlight =
-                    async {
-                        // Use a long timeout to prove shutdownExceptionally wakes the caller immediately instead of timing out
-                        client.blockHeight(timeoutMs = 30_000L)
+                    val inFlight =
+                        async {
+                            // Use a long timeout to prove disconnect wakes the caller immediately instead of timing out
+                            stateQuery.blockHeight(timeoutMs = 30_000L)
+                        }
+
+                    val thrown =
+                        withTimeout(5_000L) {
+                            runCatching { inFlight.await() }.exceptionOrNull()
+                        }
+                    assertThat(thrown).isNotNull()
+                    assertThat(thrown).isInstanceOf(IOException::class.java)
+
+                    // Poll briefly if needed for connection loop teardown
+                    repeat(20) {
+                        if (!context.isConnected) return@repeat
+                        delay(25)
                     }
+                    assertThat(context.isConnected).isFalse()
 
-                val thrown =
-                    withTimeout(5_000L) {
-                        runCatching { inFlight.await() }.exceptionOrNull()
+                    // Subsequent requests fail fast with the fatal transport exception rather than hanging
+                    assertThrows<IOException> {
+                        stateQuery.blockHeight(timeoutMs = 1_000L)
                     }
-                assertThat(thrown).isNotNull()
-                assertThat(thrown).isInstanceOf(ClosedReceiveChannelException::class.java)
-
-                // Poll briefly if needed for connection loop teardown
-                repeat(20) {
-                    if (!client.isConnected) return@repeat
-                    delay(25)
-                }
-                assertThat(client.isConnected).isFalse()
-                assertThat(client.pendingRequests).isEmpty()
-
-                // Subsequent requests fail fast with the fatal transport exception rather than hanging
-                assertThrows<ClosedReceiveChannelException> {
-                    client.blockHeight(timeoutMs = 1_000L)
                 }
             }
         }

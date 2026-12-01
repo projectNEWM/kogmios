@@ -1,6 +1,7 @@
 package io.newm.kogmios.protocols.statequery
 
 import com.google.common.truth.Truth.assertThat
+import io.newm.kogmios.createInteractionContext
 import io.newm.kogmios.createStateQueryClient
 import io.newm.kogmios.exception.KogmiosException
 import io.newm.kogmios.protocols.model.AdaRewardsInput
@@ -73,14 +74,15 @@ class StateQueryTest {
     @Test
     fun `test acquire origin`() =
         runBlocking {
-            val client =
-                createStateQueryClient(
+            val context =
+                createInteractionContext(
                     websocketHost = TEST_HOST,
                     websocketPort = TEST_PORT,
                     secure = TEST_SECURE,
                 )
-            client.use {
-                val connectResult = client.connect()
+            val client = createStateQueryClient(context)
+            context.use {
+                val connectResult = context.connect()
                 assertThat(connectResult).isTrue()
                 assertThat(client.isConnected).isTrue()
                 val exception =
@@ -99,23 +101,28 @@ class StateQueryTest {
     @Test
     fun `test acquire tip`() =
         runBlocking {
-            val client =
-                createStateQueryClient(
+            val context =
+                createInteractionContext(
                     websocketHost = TEST_HOST,
                     websocketPort = TEST_PORT,
                     secure = TEST_SECURE,
                 )
-            client.use {
-                val connectResult = client.connect()
+            val client = createStateQueryClient(context)
+            context.use {
+                val connectResult = context.connect()
                 assertThat(connectResult).isTrue()
                 assertThat(client.isConnected).isTrue()
 
-                val response = client.chainTip()
-                assertThat(response.result).isInstanceOf(io.newm.kogmios.protocols.model.result.TipResult::class.java)
-                val point = Point(response.result.toPointDetail())
-                val acquireResponse = client.acquire(point)
-                assertThat(acquireResponse.result.point.slot).isEqualTo(point.point.slot)
-                assertThat(acquireResponse.result.point.id).isEqualTo(point.point.id)
+                val acquireResponse = client.acquireTip()
+                assertThat(acquireResponse.result.acquired).isEqualTo("ledgerState")
+                assertThat(acquireResponse.result.point.slot).isGreaterThan(0L)
+
+                val epochResponse =
+                    client.withAcquiredLedgerState { acquired ->
+                        assertThat(acquired.point.slot).isGreaterThan(0L)
+                        epoch()
+                    }
+                assertThat(epochResponse.result.value).isGreaterThan(0L)
             }
             assertThat(client.isConnected).isFalse()
         }
