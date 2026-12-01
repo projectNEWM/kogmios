@@ -1,4 +1,5 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
+import io.newm.kogmios.codegen.GenerateOgmiosModelsTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -51,8 +52,24 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${Versions.COROUTINES}")
 }
 
+val generateOgmiosModels =
+    tasks.register<GenerateOgmiosModelsTask>("generateOgmiosModels") {
+        cardanoSchema.set(layout.projectDirectory.file("schema/v7.0.0/cardano.json"))
+        ogmiosSchema.set(layout.projectDirectory.file("schema/v7.0.0/ogmios.json"))
+        outputDir.set(layout.buildDirectory.dir("generated/source/ogmios/main/kotlin"))
+    }
+
+kotlin {
+    sourceSets.main {
+        kotlin.srcDir(generateOgmiosModels)
+    }
+}
+
 ktlint {
     version.set(Versions.KTLINT)
+    filter {
+        exclude { element -> element.file.path.contains("/generated/") }
+    }
 }
 
 signing {
@@ -116,7 +133,7 @@ project.tasks.withType<org.jetbrains.kotlin.gradle.tasks.UsesKotlinJavaToolchain
     val service = project.extensions.getByType<JavaToolchainService>()
     val customLauncher =
         service.launcherFor {
-            this.languageVersion.set(JavaLanguageVersion.of(JavaVersion.VERSION_17.majorVersion))
+            this.languageVersion.set(JavaLanguageVersion.of(JavaVersion.VERSION_21.majorVersion))
         }
 
     this.kotlinJavaToolchain.toolchain.use(customLauncher)

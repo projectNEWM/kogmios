@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"evaluateTransaction","error":{"code":3002,"message":"Some user-provided additional UTxO entries overlap with those that exist in the ledger.","data":{"overlappingOutputReferences":[]}},"id":"FN46wUpZUZXP"}

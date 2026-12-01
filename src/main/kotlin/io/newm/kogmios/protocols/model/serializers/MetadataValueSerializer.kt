@@ -9,10 +9,12 @@ import com.fasterxml.jackson.databind.SerializerProvider
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import io.newm.kogmios.protocols.model.MetadataBytes
 import io.newm.kogmios.protocols.model.MetadataInteger
+import io.newm.kogmios.protocols.model.MetadataJson
 import io.newm.kogmios.protocols.model.MetadataList
 import io.newm.kogmios.protocols.model.MetadataMap
 import io.newm.kogmios.protocols.model.MetadataString
 import io.newm.kogmios.protocols.model.MetadataValue
+import io.newm.kogmios.serializers.DeepJsonNodeSerializer
 
 internal class MetadataValueDeserializer : StdDeserializer<MetadataValue>(MetadataValue::class.java) {
     override fun deserialize(
@@ -20,16 +22,72 @@ internal class MetadataValueDeserializer : StdDeserializer<MetadataValue>(Metada
         context: DeserializationContext
     ): MetadataValue {
         val node = context.readTree(parser)
-        val target =
-            when {
-                node.has("map") -> MetadataMap::class.java
-                node.has("list") -> MetadataList::class.java
-                node.has("string") -> MetadataString::class.java
-                node.has("int") -> MetadataInteger::class.java
-                node.has("bytes") -> MetadataBytes::class.java
-                else -> return context.reportInputMismatch(MetadataValue::class.java, "unknown metadata value")
+        if (isDetailedSchemaNode(node)) {
+            val target =
+                when {
+                    node.has("map") -> MetadataMap::class.java
+                    node.has("list") -> MetadataList::class.java
+                    node.has("string") -> MetadataString::class.java
+                    node.has("int") -> MetadataInteger::class.java
+                    node.has("bytes") -> MetadataBytes::class.java
+                    else -> null
+                }
+            if (target != null) {
+                return context.readTreeAsValue(node, target)
             }
-        return context.readTreeAsValue(node, target)
+        }
+        return MetadataJson(node)
+    }
+
+    private fun isDetailedSchemaNode(node: JsonNode): Boolean {
+        if (!node.isObject || node.size() != 1) {
+            return false
+        }
+        return when {
+            node.has("string") -> {
+                node.get("string").isTextual
+            }
+
+            node.has("int") -> {
+                node.get("int").isIntegralNumber
+            }
+
+            node.has("bytes") -> {
+                node.get("bytes").isTextual
+            }
+
+            node.has("list") -> {
+                val listNode = node.get("list")
+                listNode.isArray && listNode.all { isDetailedSchemaNode(it) }
+            }
+
+            node.has("map") -> {
+                val mapNode = node.get("map")
+                mapNode.isArray &&
+                    mapNode.all { entry ->
+                        entry.isObject &&
+                            entry.size() == 2 &&
+                            entry.has("k") &&
+                            entry.has("v") &&
+                            isDetailedSchemaNode(entry.get("k")) &&
+                            isDetailedSchemaNode(entry.get("v"))
+                    }
+            }
+
+            else -> {
+                false
+            }
+        }
+    }
+}
+
+internal class MetadataJsonSerializer : JsonSerializer<MetadataJson>() {
+    override fun serialize(
+        value: MetadataJson,
+        generator: JsonGenerator,
+        serializers: SerializerProvider
+    ) {
+        DeepJsonNodeSerializer().serialize(value.value, generator, serializers)
     }
 }
 

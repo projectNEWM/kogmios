@@ -1,9 +1,9 @@
 package io.newm.kogmios.protocols.model.fault
 
+import com.fasterxml.jackson.annotation.JsonAlias
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonProperty
-
 import com.fasterxml.jackson.annotation.JsonTypeName
-
 import io.newm.kogmios.protocols.model.AnchorMetadata
 import io.newm.kogmios.protocols.model.UtxoOutputReference
 
@@ -31,11 +31,16 @@ data class InvalidOrMissingPreviousProposalsFaultData(
 ) : FaultData
 
 data class InvalidOrMissingPreviousProposal(
-    @param:JsonProperty(value = "anchor", required = true)
-    @get:JsonProperty("anchor")
-    val anchor: AnchorMetadata,
+    @param:JsonProperty(value = "metadata", required = true)
+    @param:JsonAlias("anchor")
+    @get:JsonProperty("metadata")
+    val metadata: AnchorMetadata,
     @param:JsonProperty(value = "type", required = true)
     @get:JsonProperty("type")
     val type: String,
     val invalidPreviousProposal: UtxoOutputReference? = null,
-)
+) {
+    @get:JsonIgnore
+    val anchor: AnchorMetadata
+        get() = metadata
+}

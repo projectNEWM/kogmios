@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"evaluateTransaction","result":[{"validator":{"index":2,"purpose":"withdraw"},"budget":{"memory":2280311300442639058,"cpu":6769347355157362050}}],"id":"RI3JwqA1OWbF"}
