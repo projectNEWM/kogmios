@@ -20,10 +20,10 @@ import io.newm.kogmios.protocols.messages.MsgQueryTipResponse
 import io.newm.kogmios.protocols.messages.MsgQueryUtxoResponse
 import io.newm.kogmios.protocols.messages.MsgReleaseResponse
 import io.newm.kogmios.protocols.model.GenesisEra
-import io.newm.kogmios.protocols.model.Origin
 import io.newm.kogmios.protocols.model.ParamsProjectedRewards
 import io.newm.kogmios.protocols.model.ParamsUtxo
 import io.newm.kogmios.protocols.model.PointOrOrigin
+import io.newm.kogmios.protocols.model.result.AcquireResult
 import io.newm.kogmios.protocols.model.result.HealthResult
 
 /**
@@ -31,13 +31,29 @@ import io.newm.kogmios.protocols.model.result.HealthResult
  */
 interface StateQueryClient : Client {
     /**
-     * Acquire a point on the chain to query. <Optional> If this method is not called,
-     * queries will use the blockchain tip.
+     * Acquire an explicit point (or [io.newm.kogmios.protocols.model.Origin]) on the chain to query.
+     * If no point is acquired, individual queries automatically use the current ledger tip.
+     * To acquire a consistent snapshot at the current tip, use [acquireTip] or [withAcquiredLedgerState].
      */
     suspend fun acquire(
-        pointOrOrigin: PointOrOrigin = Origin(),
+        pointOrOrigin: PointOrOrigin,
         timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
     ): MsgAcquireResponse
+
+    /**
+     * Query the current network tip and acquire a ledger state snapshot at that tip point.
+     */
+    suspend fun acquireTip(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): MsgAcquireResponse
+
+    /**
+     * Acquire a ledger state snapshot at [pointOrOrigin] (or the current network tip when `null`),
+     * run [block] against that snapshot, and automatically release the snapshot on completion.
+     */
+    suspend fun <T> withAcquiredLedgerState(
+        pointOrOrigin: PointOrOrigin? = null,
+        timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
+        block: suspend StateQueryClient.(AcquireResult) -> T,
+    ): T
 
     /**
      * Release the previously acquired point on the chain.
@@ -131,10 +147,30 @@ interface StateQueryClient : Client {
     suspend fun health(): HealthResult
 }
 
+fun createStateQueryClient(context: InteractionContext): StateQueryClient = StateQueryClientImpl(context.asInternal())
+
+@Deprecated(
+    message = "Create a shared InteractionContext via createInteractionContext(...) and pass it to createStateQueryClient(context).",
+    replaceWith =
+        ReplaceWith(
+            "createStateQueryClient(createInteractionContext(websocketHost, websocketPort, secure, ogmiosCompact, loggerName = loggerName))",
+        ),
+)
 fun createStateQueryClient(
     websocketHost: String,
     websocketPort: Int,
     secure: Boolean = false,
     ogmiosCompact: Boolean = false,
     loggerName: String? = null,
-): StateQueryClient = ClientImpl(websocketHost, websocketPort, secure, ogmiosCompact, loggerName)
+): StateQueryClient =
+    StateQueryClientImpl(
+        context =
+            InteractionContextImpl(
+                websocketHost = websocketHost,
+                websocketPort = websocketPort,
+                secure = secure,
+                ogmiosCompact = ogmiosCompact,
+                loggerName = loggerName,
+            ),
+        ownsContext = true,
+    )

@@ -116,7 +116,7 @@ project.tasks.withType<org.jetbrains.kotlin.gradle.tasks.UsesKotlinJavaToolchain
     val service = project.extensions.getByType<JavaToolchainService>()
     val customLauncher =
         service.launcherFor {
-            this.languageVersion.set(JavaLanguageVersion.of(JavaVersion.VERSION_17.majorVersion))
+            this.languageVersion.set(JavaLanguageVersion.of(JavaVersion.VERSION_21.majorVersion))
         }
 
     this.kotlinJavaToolchain.toolchain.use(customLauncher)

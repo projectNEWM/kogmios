@@ -56,6 +56,7 @@ import io.newm.kogmios.protocols.model.result.InstantResult
 import io.newm.kogmios.protocols.model.result.RollForward
 import io.newm.kogmios.protocols.model.fault.Fault
 import io.newm.kogmios.protocols.model.fault.InternalErrorFault
+import io.newm.kogmios.protocols.model.fault.IntersectionInterleavedFault
 import io.newm.kogmios.protocols.model.fault.ScriptExecutionFailureFault
 import java.math.BigInteger
 import kotlin.time.Instant
@@ -182,6 +183,14 @@ class OgmiosJsonTest {
             )
         assertThat(error).isInstanceOf(JsonRpcErrorResponse::class.java)
         assertThat((error as JsonRpcErrorResponse).error).isInstanceOf(InternalErrorFault::class.java)
+
+        val interleavedFault =
+            mapper.readValue(
+                """{"jsonrpc":"2.0","method":"findIntersection","error":{"code":1001,"message":"Cannot interleave 'findIntersection' with 'nextBlock' requests."},"id":"interleaved"}""",
+                JsonRpcResponse::class.java,
+            )
+        assertThat(interleavedFault).isInstanceOf(JsonRpcErrorResponse::class.java)
+        assertThat((interleavedFault as JsonRpcErrorResponse).error).isInstanceOf(IntersectionInterleavedFault::class.java)
 
         val nestedFault =
             mapper.readValue(
