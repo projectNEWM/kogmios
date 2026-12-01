@@ -34,7 +34,7 @@ data class InsufficientlyFundedOutput(
     @param:JsonProperty(value = "output", required = true)
     @get:JsonProperty("output")
     val output: UtxoOutput,
-    @param:JsonProperty(value = "minimumRequiredValue", required = true)
+    @param:JsonProperty("minimumRequiredValue")
     @get:JsonProperty("minimumRequiredValue")
-    val minimumRequiredValue: Ada,
+    val minimumRequiredValue: Ada? = null,
 ) : FaultData
