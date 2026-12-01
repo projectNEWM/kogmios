@@ -1,9 +1,9 @@
 package io.newm.kogmios.protocols.model
 
-import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonInclude
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class ParamsRewardAccountSummaries(
-    @param:JsonProperty(value = "keys", required = true)
-    @get:JsonProperty("keys")
-    val keys: List<String>,
+    val keys: List<String>? = null,
+    val scripts: List<String>? = null,
 ) : Params()
