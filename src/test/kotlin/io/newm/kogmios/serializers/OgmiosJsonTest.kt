@@ -99,6 +99,7 @@ import io.newm.kogmios.protocols.model.result.ByronGenesisConfigResult
 import io.newm.kogmios.protocols.model.result.ShelleyGenesisConfigResult
 import io.newm.kogmios.protocols.model.fault.Fault
 import io.newm.kogmios.protocols.model.fault.InternalErrorFault
+import io.newm.kogmios.protocols.model.fault.IntersectionInterleavedFault
 import io.newm.kogmios.protocols.model.fault.ScriptExecutionFailureFault
 import io.newm.kogmios.protocols.model.result.AlonzoGenesisConfigResult
 import io.newm.kogmios.protocols.model.result.GenesisConfigResult
@@ -486,6 +487,14 @@ class OgmiosJsonTest {
             )
         assertThat(error).isInstanceOf(JsonRpcErrorResponse::class.java)
         assertThat((error as JsonRpcErrorResponse).error).isInstanceOf(InternalErrorFault::class.java)
+
+        val interleavedFault =
+            mapper.readValue(
+                """{"jsonrpc":"2.0","method":"findIntersection","error":{"code":1001,"message":"Cannot interleave 'findIntersection' with 'nextBlock' requests."},"id":"interleaved"}""",
+                JsonRpcResponse::class.java,
+            )
+        assertThat(interleavedFault).isInstanceOf(JsonRpcErrorResponse::class.java)
+        assertThat((interleavedFault as JsonRpcErrorResponse).error).isInstanceOf(IntersectionInterleavedFault::class.java)
 
         val nestedFault =
             mapper.readValue(
@@ -1274,9 +1283,9 @@ class OgmiosJsonTest {
 
     @Test
     fun `client interfaces preserve existing call sites and resolve new optional overloads`() {
-        val stateClient: StateQueryClient = createStateQueryClient("localhost", 1337)
-        val submitClient: TxSubmitClient = createTxSubmitClient("localhost", 1337)
-        val monitorClient: TxMonitorClient = createTxMonitorClient("localhost", 1337)
+        val stateClient: StateQueryClient = createStateQueryClient("localhost", 1337).apply { shutdown() }
+        val submitClient: TxSubmitClient = createTxSubmitClient("localhost", 1337).apply { shutdown() }
+        val monitorClient: TxMonitorClient = createTxMonitorClient("localhost", 1337).apply { shutdown() }
 
         val disconnectedCalls: List<suspend () -> Any> =
             listOf(

@@ -1,7 +1,7 @@
 package io.newm.kogmios
 
 import io.newm.kogmios.Client.Companion.DEFAULT_REQUEST_TIMEOUT_MS
-import io.newm.kogmios.Client.Companion.LONG_REQUEST_TIMEOUT_MS
+import io.newm.kogmios.Client.Companion.INFINITE_REQUEST_TIMEOUT_MS
 import io.newm.kogmios.protocols.messages.*
 
 /**
@@ -9,9 +9,9 @@ import io.newm.kogmios.protocols.messages.*
  */
 interface TxMonitorClient : Client {
     /**
-     * Acquire the mempool snapshot
+     * Acquire the mempool snapshot, awaiting the next snapshot change without timing out by default.
      */
-    suspend fun acquireMempool(timeoutMs: Long = LONG_REQUEST_TIMEOUT_MS): MsgAcquireMempoolResponse
+    suspend fun acquireMempool(timeoutMs: Long = INFINITE_REQUEST_TIMEOUT_MS): MsgAcquireMempoolResponse
 
     /**
      * Release the mempool snapshot
@@ -46,10 +46,30 @@ interface TxMonitorClient : Client {
     ): MsgNextTransactionResponse
 }
 
+fun createTxMonitorClient(context: InteractionContext): TxMonitorClient = TxMonitorClientImpl(context.asInternal())
+
+@Deprecated(
+    message = "Create a shared InteractionContext via createInteractionContext(...) and pass it to createTxMonitorClient(context).",
+    replaceWith =
+        ReplaceWith(
+            "createTxMonitorClient(createInteractionContext(websocketHost, websocketPort, secure, ogmiosCompact, loggerName = loggerName))",
+        ),
+)
 fun createTxMonitorClient(
     websocketHost: String,
     websocketPort: Int,
     secure: Boolean = false,
     ogmiosCompact: Boolean = false,
     loggerName: String? = null,
-): TxMonitorClient = ClientImpl(websocketHost, websocketPort, secure, ogmiosCompact, loggerName)
+): TxMonitorClient =
+    TxMonitorClientImpl(
+        context =
+            InteractionContextImpl(
+                websocketHost = websocketHost,
+                websocketPort = websocketPort,
+                secure = secure,
+                ogmiosCompact = ogmiosCompact,
+                loggerName = loggerName,
+            ),
+        ownsContext = true,
+    )
