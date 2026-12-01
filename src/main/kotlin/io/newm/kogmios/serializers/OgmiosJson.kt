@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.StreamReadConstraints
 import com.fasterxml.jackson.core.StreamWriteConstraints
 import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonSerializer
@@ -100,15 +101,21 @@ private object InstantSerializer : JsonSerializer<Instant>() {
 }
 
 private object InstantDeserializer : StdDeserializer<Instant>(Instant::class.java) {
-    private val subNanosecondRegex = Regex("""(\.\d{9})\d+(?=[Zz]|[+-]\d{2}:\d{2}$)""")
+    private val fractionalDigitsBeyondNanos =
+        Regex("""([Tt][0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9})[0-9]+(?=[Zz+-])""")
+
+    override fun getNullValue(context: DeserializationContext): Instant = context.reportInputMismatch(Instant::class.java, "Instant cannot be null")
 
     override fun deserialize(
         parser: JsonParser,
         context: DeserializationContext
     ): Instant {
-        val raw = parser.valueAsString
+        if (parser.currentToken != JsonToken.VALUE_STRING) {
+            return context.reportInputMismatch(Instant::class.java, "Expected string timestamp")
+        }
+        val raw = parser.text
+        val normalized = fractionalDigitsBeyondNanos.replaceFirst(raw, "$1")
         return try {
-            val normalized = raw?.replace(subNanosecondRegex, "$1") ?: ""
             Instant.parse(normalized)
         } catch (exception: IllegalArgumentException) {
             throw context.weirdStringException(raw, Instant::class.java, exception.message)
