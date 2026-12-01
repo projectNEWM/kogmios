@@ -30,7 +30,9 @@ import io.newm.kogmios.protocols.model.PointDetailOrOrigin
 import io.newm.kogmios.protocols.model.PointOrOrigin
 import io.newm.kogmios.protocols.model.UtxoOutputValue
 import io.newm.kogmios.protocols.model.fault.Fault
+import io.newm.kogmios.protocols.model.result.LedgerTipResult
 import io.newm.kogmios.protocols.model.result.LongResult
+import io.newm.kogmios.protocols.model.serializers.LedgerTipResultDeserializer
 import io.newm.kogmios.protocols.model.serializers.MetadataJsonSerializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListDeserializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListSerializer
@@ -59,6 +61,7 @@ internal object OgmiosJson {
             addDeserializer(JsonRpcResponse::class.java, JsonRpcResponseDeserializer())
             addDeserializer(PointDetailOrOrigin::class.java, PointDetailOrOriginDeserializer())
             addDeserializer(PointOrOrigin::class.java, PointOrOriginDeserializer())
+            addDeserializer(LedgerTipResult::class.java, LedgerTipResultDeserializer())
             addSerializer(UtxoOutputValue::class.java, UtxoOutputValueSerializer())
             addDeserializer(UtxoOutputValue::class.java, UtxoOutputValueDeserializer())
             addDeserializer(MetadataValue::class.java, MetadataValueDeserializer())

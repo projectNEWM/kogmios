@@ -1,0 +1,9 @@
+package io.newm.kogmios.protocols.model
+
+typealias RegisteredDelegateRepresentativeSummary = DelegateRepresentativeSummaryRegistered
+
+typealias NoConfidenceDelegateRepresentativeSummary = DelegateRepresentativeSummaryNoConfidence
+
+typealias AbstainDelegateRepresentativeSummary = DelegateRepresentativeSummaryAbstain
+
+typealias CredentialDelegator = DelegateRepresentativeDelegator

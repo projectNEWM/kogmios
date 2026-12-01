@@ -1,9 +1,9 @@
 package io.newm.kogmios.protocols.model
 
-import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonInclude
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class ParamsPoolParameters(
-    @param:JsonProperty(value = "stakePools", required = true)
-    @get:JsonProperty("stakePools")
-    val stakePools: List<StakePool>,
+    val stakePools: List<StakePool>? = null,
+    val includeStake: Boolean? = null,
 ) : Params()

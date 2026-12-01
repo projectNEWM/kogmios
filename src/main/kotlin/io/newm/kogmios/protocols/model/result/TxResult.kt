@@ -32,8 +32,13 @@ internal class TxResultDeserializer : StdDeserializer<TxResult>(TxResult::class.
         val node = context.readTree(parser)
         GeneratedUnionSupport.requireObject(node, context, TxResult::class.java)
         GeneratedUnionSupport.assertOnlyKnownFields(node, context, TxResult::class.java, allowedFields)
-        val txNode = node.get("transaction")
-        if (txNode == null || txNode.isNull) {
+        val txNode =
+            node.get("transaction")
+                ?: return context.reportInputMismatch(
+                    TxResult::class.java,
+                    "Missing required 'transaction' property on TxResult",
+                )
+        if (txNode.isNull) {
             return TxResult(transaction = null, transactionId = null)
         }
         return if (txNode.isObject && txNode.size() == 1 && txNode.has("id") && !txNode.has("spends")) {
