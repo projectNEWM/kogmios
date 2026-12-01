@@ -27,3 +27,5 @@ data class VotingOnExpiredActionsFaultData(
     @get:JsonProperty("invalidVotes")
     val invalidVotes: List<UnauthorizedVote>,
 ) : FaultData
+
+typealias InvalidVote = UnauthorizedVote
