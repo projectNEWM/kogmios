@@ -24,7 +24,7 @@ data class UnsuitableOutputReferenceFault(
 ) : Fault
 
 data class UnsuitableOutputReferenceFaultData(
-    @param:JsonProperty(value = "outputReference", required = true)
-    @get:JsonProperty("outputReference")
-    val outputReference: UtxoOutputReference,
+    @param:JsonProperty(value = "unsuitableOutputReference", required = true)
+    @get:JsonProperty("unsuitableOutputReference")
+    val unsuitableOutputReference: UtxoOutputReference,
 ) : FaultData

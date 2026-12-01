@@ -31,9 +31,9 @@ data class InvalidOrMissingPreviousProposalsFaultData(
 ) : FaultData
 
 data class InvalidOrMissingPreviousProposal(
-    @param:JsonProperty(value = "anchor", required = true)
-    @get:JsonProperty("anchor")
-    val anchor: AnchorMetadata,
+    @param:JsonProperty(value = "metadata", required = true)
+    @get:JsonProperty("metadata")
+    val metadata: AnchorMetadata,
     @param:JsonProperty(value = "type", required = true)
     @get:JsonProperty("type")
     val type: String,

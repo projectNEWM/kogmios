@@ -25,4 +25,7 @@ data class UnknownCredentialFaultData(
     @param:JsonProperty(value = "unknownCredential", required = true)
     @get:JsonProperty("unknownCredential")
     val unknownCredential: String,
+    @param:JsonProperty(value = "from", required = true)
+    @get:JsonProperty("from")
+    val from: String,
 ) : FaultData

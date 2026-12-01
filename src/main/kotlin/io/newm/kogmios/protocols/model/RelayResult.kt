@@ -21,7 +21,7 @@ data class HostnameRelayResult(
 data class IpAddressRelayResult(
     val ipv4: String? = null,
     val ipv6: String? = null,
-    @param:JsonProperty(value = "port", required = true)
+    @param:JsonProperty("port")
     @get:JsonProperty("port")
-    val port: Int,
+    val port: Int? = null,
 ) : RelayResult
