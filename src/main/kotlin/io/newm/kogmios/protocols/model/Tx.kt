@@ -1,7 +1,7 @@
 package io.newm.kogmios.protocols.model
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
-
 import java.math.BigInteger
 
 data class Tx(
@@ -34,6 +34,7 @@ data class Tx(
     val requiredExtraScripts: List<String>? = null,
     val proposals: List<GovernanceProposal>? = null,
     val votes: List<GovernanceVote>? = null,
+    val treasury: TxTreasury? = null,
     val metadata: TransactionMetadata? = null,
     @param:JsonProperty(value = "signatories", required = true)
     @get:JsonProperty("signatories")
@@ -42,4 +43,10 @@ data class Tx(
     val datums: Map<String, String>? = null,
     val redeemers: List<TxRedeemer>? = null,
     val cbor: String? = null,
+)
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+data class TxTreasury(
+    val value: Ada? = null,
+    val donation: Ada? = null,
 )

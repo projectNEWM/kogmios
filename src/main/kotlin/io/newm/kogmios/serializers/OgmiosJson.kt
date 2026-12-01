@@ -21,6 +21,10 @@ import io.newm.kogmios.protocols.model.MetadataValue
 import io.newm.kogmios.protocols.model.PointDetailOrOrigin
 import io.newm.kogmios.protocols.model.PointOrOrigin
 import io.newm.kogmios.protocols.model.UtxoOutputValue
+import io.newm.kogmios.protocols.model.result.LedgerTipResult
+import io.newm.kogmios.protocols.model.result.LongResult
+import io.newm.kogmios.protocols.model.result.TxResult
+import io.newm.kogmios.protocols.model.serializers.LedgerTipResultDeserializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListDeserializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListSerializer
 import io.newm.kogmios.protocols.model.serializers.MetadataMapDeserializer
@@ -28,9 +32,10 @@ import io.newm.kogmios.protocols.model.serializers.MetadataMapSerializer
 import io.newm.kogmios.protocols.model.serializers.MetadataValueDeserializer
 import io.newm.kogmios.protocols.model.serializers.PointDetailOrOriginDeserializer
 import io.newm.kogmios.protocols.model.serializers.PointOrOriginDeserializer
+import io.newm.kogmios.protocols.model.serializers.TxResultDeserializer
+import io.newm.kogmios.protocols.model.serializers.TxResultSerializer
 import io.newm.kogmios.protocols.model.serializers.UtxoOutputValueDeserializer
 import io.newm.kogmios.protocols.model.serializers.UtxoOutputValueSerializer
-import io.newm.kogmios.protocols.model.result.LongResult
 import kotlin.time.Instant
 import org.apache.commons.numbers.fraction.BigFraction
 
@@ -45,6 +50,9 @@ internal object OgmiosJson {
             addDeserializer(JsonRpcResponse::class.java, JsonRpcResponseDeserializer())
             addDeserializer(PointDetailOrOrigin::class.java, PointDetailOrOriginDeserializer())
             addDeserializer(PointOrOrigin::class.java, PointOrOriginDeserializer())
+            addDeserializer(LedgerTipResult::class.java, LedgerTipResultDeserializer())
+            addSerializer(TxResult::class.java, TxResultSerializer())
+            addDeserializer(TxResult::class.java, TxResultDeserializer())
             addSerializer(UtxoOutputValue::class.java, UtxoOutputValueSerializer())
             addDeserializer(UtxoOutputValue::class.java, UtxoOutputValueDeserializer())
             addDeserializer(MetadataValue::class.java, MetadataValueDeserializer())
