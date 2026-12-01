@@ -1,8 +1,9 @@
 package io.newm.kogmios.protocols.model
 
 import com.fasterxml.jackson.annotation.JsonProperty
-
 import java.math.BigInteger
+import java.util.Collections
+import java.util.IdentityHashMap
 
 sealed interface MetadataValue
 
@@ -13,7 +14,7 @@ class MetadataMap :
 
     override fun hashCode(): Int = javaClass.hashCode()
 
-    override fun toString(): String = "MetadataMap(${entries.joinToString { "{${it.key}:${it.value}}" }})"
+    override fun toString(): String = formatMetadataValue(this)
 }
 
 class MetadataList :
@@ -23,8 +24,134 @@ class MetadataList :
 
     override fun hashCode(): Int = javaClass.hashCode()
 
-    override fun toString(): String = "MetadataList([${joinToString()}])"
+    override fun toString(): String = formatMetadataValue(this)
 }
+
+private sealed interface FormatFrame
+
+private class FormatListFrame(
+    val list: MetadataList,
+    val iterator: Iterator<MetadataValue>,
+    var first: Boolean = true,
+) : FormatFrame
+
+private class FormatMapFrame(
+    val map: MetadataMap,
+    val iterator: Iterator<Map.Entry<MetadataValue, MetadataValue>>,
+    var first: Boolean = true,
+    var pendingValue: MetadataValue? = null,
+    var closeEntryAfterChild: Boolean = false,
+) : FormatFrame
+
+private fun formatMetadataValue(root: MetadataValue): String {
+    val builder = StringBuilder()
+    val stack = ArrayDeque<FormatFrame>()
+    val ancestors = Collections.newSetFromMap(IdentityHashMap<MetadataValue, Boolean>())
+    appendScalarOrPushContainer(root, builder, stack, ancestors)
+    outer@ while (stack.isNotEmpty()) {
+        when (val frame = stack.last()) {
+            is FormatListFrame -> {
+                while (frame.iterator.hasNext()) {
+                    if (!frame.first) {
+                        builder.append(", ")
+                    }
+                    frame.first = false
+                    val item = frame.iterator.next()
+                    if (appendScalarOrPushContainer(item, builder, stack, ancestors)) {
+                        continue@outer
+                    }
+                }
+                builder.append("])")
+                ancestors.remove(frame.list)
+                stack.removeLast()
+            }
+
+            is FormatMapFrame -> {
+                val pendingValue = frame.pendingValue
+                if (pendingValue != null) {
+                    frame.pendingValue = null
+                    builder.append(":")
+                    if (appendScalarOrPushContainer(pendingValue, builder, stack, ancestors)) {
+                        frame.closeEntryAfterChild = true
+                        continue@outer
+                    }
+                    builder.append("}")
+                } else if (frame.closeEntryAfterChild) {
+                    frame.closeEntryAfterChild = false
+                    builder.append("}")
+                }
+                while (frame.iterator.hasNext()) {
+                    if (!frame.first) {
+                        builder.append(", ")
+                    }
+                    frame.first = false
+                    val (entryKey, entryValue) = frame.iterator.next()
+                    builder.append("{")
+                    if (appendScalarOrPushContainer(entryKey, builder, stack, ancestors)) {
+                        frame.pendingValue = entryValue
+                        continue@outer
+                    }
+                    builder.append(":")
+                    if (appendScalarOrPushContainer(entryValue, builder, stack, ancestors)) {
+                        frame.closeEntryAfterChild = true
+                        continue@outer
+                    }
+                    builder.append("}")
+                }
+                builder.append(")")
+                ancestors.remove(frame.map)
+                stack.removeLast()
+            }
+        }
+    }
+    return builder.toString()
+}
+
+private fun appendScalarOrPushContainer(
+    value: MetadataValue,
+    builder: StringBuilder,
+    stack: ArrayDeque<FormatFrame>,
+    ancestors: MutableSet<MetadataValue>,
+): Boolean =
+    when (value) {
+        is MetadataList -> {
+            if (!ancestors.add(value)) {
+                builder.append("MetadataList([...])")
+                false
+            } else if (value.isEmpty()) {
+                builder.append("MetadataList([])")
+                ancestors.remove(value)
+                false
+            } else {
+                builder.append("MetadataList([")
+                stack.addLast(FormatListFrame(value, value.iterator()))
+                true
+            }
+        }
+
+        is MetadataMap -> {
+            if (!ancestors.add(value)) {
+                builder.append("MetadataMap({...})")
+                false
+            } else if (value.isEmpty()) {
+                builder.append("MetadataMap()")
+                ancestors.remove(value)
+                false
+            } else {
+                builder.append("MetadataMap(")
+                stack.addLast(FormatMapFrame(value, value.entries.iterator()))
+                true
+            }
+        }
+
+        is MetadataString,
+        is MetadataInteger,
+        is MetadataBytes,
+        -> {
+            builder.append(value.toString())
+            false
+        }
+    }
 
 data class MetadataString(
     @param:JsonProperty(value = "string", required = true)
