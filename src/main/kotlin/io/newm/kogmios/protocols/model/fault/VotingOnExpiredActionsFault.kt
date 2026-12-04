@@ -1,9 +1,8 @@
 package io.newm.kogmios.protocols.model.fault
 
+import com.fasterxml.jackson.annotation.JsonAlias
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.annotation.JsonTypeName
-import io.newm.kogmios.protocols.model.GovernanceVoter
-import io.newm.kogmios.protocols.model.UtxoOutputReference
 
 /**
  * The transaction contains votes for an expired proposal. The field 'data.invalidVotes' indicates the faulty voters and the proposal they attempted to vote for.
@@ -24,15 +23,9 @@ data class VotingOnExpiredActionsFault(
 
 data class VotingOnExpiredActionsFaultData(
     @param:JsonProperty(value = "invalidVotes", required = true)
+    @param:JsonAlias("unauthorizedVotes")
     @get:JsonProperty("invalidVotes")
     val invalidVotes: List<InvalidVote>,
 ) : FaultData
 
-data class InvalidVote(
-    @param:JsonProperty(value = "proposal", required = true)
-    @get:JsonProperty("proposal")
-    val proposal: UtxoOutputReference,
-    @param:JsonProperty(value = "voter", required = true)
-    @get:JsonProperty("voter")
-    val voter: GovernanceVoter,
-)
+typealias InvalidVote = UnauthorizedVote

@@ -595,7 +595,7 @@ internal class ClientImpl(
         val message =
             MsgQuery(
                 method = MsgQuery.METHOD_QUERY_NETWORK_GENESIS_CONFIGURATION,
-                params = ParamsGenesisConfig(era.name.lowercase()),
+                params = ParamsGenesisConfig(era.wireValue),
             )
         sendQueue.send(message)
         return coroutineScope {
