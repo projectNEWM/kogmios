@@ -13,6 +13,7 @@ import io.newm.kogmios.protocols.messages.MsgNextBlockResponse
 import io.newm.kogmios.protocols.messages.MsgNextTransaction
 import io.newm.kogmios.protocols.messages.MsgQuery
 import io.newm.kogmios.protocols.messages.MsgQueryBlockHeightResponse
+import io.newm.kogmios.protocols.messages.MsgQueryNetworkStartTimeResponse
 import io.newm.kogmios.protocols.messages.MsgQueryProjectedRewardsResponse
 import io.newm.kogmios.protocols.messages.MsgQueryUtxoResponse
 import io.newm.kogmios.protocols.messages.MsgQueryRewardAccountSummariesResponse
@@ -30,11 +31,13 @@ import io.newm.kogmios.protocols.model.GovernanceAction
 import io.newm.kogmios.protocols.model.GovernanceVoter
 import io.newm.kogmios.protocols.model.GovernanceVoterGenesisDelegate
 import io.newm.kogmios.protocols.model.InformationGovernanceAction
+import io.newm.kogmios.protocols.model.Label
 import io.newm.kogmios.protocols.model.MetadataBytes
 import io.newm.kogmios.protocols.model.MetadataInteger
 import io.newm.kogmios.protocols.model.MetadataList
 import io.newm.kogmios.protocols.model.MetadataMap
 import io.newm.kogmios.protocols.model.MetadataString
+import io.newm.kogmios.protocols.model.MetadataValue
 import io.newm.kogmios.protocols.model.Origin
 import io.newm.kogmios.protocols.model.ProtocolParametersUpdateGovernanceAction
 import io.newm.kogmios.protocols.model.OriginString
@@ -51,9 +54,11 @@ import io.newm.kogmios.protocols.model.TxShelleyBootstrap
 import io.newm.kogmios.protocols.model.UtxoOutputValue
 import io.newm.kogmios.protocols.model.Voter
 import io.newm.kogmios.protocols.model.result.AlonzoGenesisConfigResult
+import io.newm.kogmios.protocols.model.result.ByronGenesisConfigResult
 import io.newm.kogmios.protocols.model.result.HealthResult
 import io.newm.kogmios.protocols.model.result.InstantResult
 import io.newm.kogmios.protocols.model.result.RollForward
+import io.newm.kogmios.protocols.model.result.ShelleyGenesisConfigResult
 import io.newm.kogmios.protocols.model.fault.Fault
 import io.newm.kogmios.protocols.model.fault.InternalErrorFault
 import io.newm.kogmios.protocols.model.fault.ScriptExecutionFailureFault
@@ -432,6 +437,213 @@ class OgmiosJsonTest {
         val roundTripRoot = roundTrip.labels.getValue("674").json as MetadataMap
         assertThat(((roundTripRoot[MetadataBytes("deadbeef")] as MetadataMap)[MetadataString("favorite_number")] as MetadataInteger).int)
             .isEqualTo(BigInteger("79223372036854775807"))
+    }
+
+    @Test
+    fun `metadata no schema scalars collections and wrapper-named keys decode without misclassification`() {
+        val huge = BigInteger("79223372036854775807")
+        val negativeHuge = BigInteger("-79223372036854775808")
+        val json =
+            """
+            {
+                "hash": "hash",
+                "labels": {
+                    "1": {"json": $huge},
+                    "2": {"json": "plain-text"},
+                    "3": {"json": ["hello", $negativeHuge, [1, 2], {"nested": "value"}]},
+                    "4": {"json": {"string": "guitar", "version": 1}},
+                    "5": {"json": {"map": [{"k": {"string": "x"}, "v": {"int": 1}}], "extra": "ok"}},
+                    "6": {"json": {"bytes": "not-hex"}},
+                    "7": {"json": {"bytes": "abc"}},
+                    "8": {"json": {"map": ["north", "south"]}},
+                    "9": {"json": {"map": [{"k": "only-key"}]}},
+                    "10": {"json": {"int": "forty-two"}},
+                    "11": {"json": {"string": 42}},
+                    "12": {"json": {"list": "csv"}},
+                    "13": {"cbor": "a10001"},
+                    "14": {"cbor": "a10001", "json": null}
+                }
+            }
+            """.trimIndent()
+
+        val metadata = mapper.readValue(json, TransactionMetadata::class.java)
+        assertThat(metadata.labels.getValue("1").json).isEqualTo(MetadataInteger(huge))
+        assertThat(metadata.labels.getValue("2").json).isEqualTo(MetadataString("plain-text"))
+
+        val list = metadata.labels.getValue("3").json as MetadataList
+        assertThat(list).hasSize(4)
+        assertThat(list[0]).isEqualTo(MetadataString("hello"))
+        assertThat(list[1]).isEqualTo(MetadataInteger(negativeHuge))
+        assertThat(list[2]).isEqualTo(
+            MetadataList().apply {
+                add(MetadataInteger(BigInteger.ONE))
+                add(MetadataInteger(BigInteger.TWO))
+            }
+        )
+        assertThat(list[3]).isEqualTo(
+            MetadataMap().apply {
+                put(MetadataString("nested"), MetadataString("value"))
+            }
+        )
+
+        val stringKeyMap = metadata.labels.getValue("4").json as MetadataMap
+        assertThat(stringKeyMap[MetadataString("string")]).isEqualTo(MetadataString("guitar"))
+        assertThat(stringKeyMap[MetadataString("version")]).isEqualTo(MetadataInteger(BigInteger.ONE))
+
+        val multiKeyMapWithMap = metadata.labels.getValue("5").json as MetadataMap
+        assertThat(multiKeyMapWithMap[MetadataString("extra")]).isEqualTo(MetadataString("ok"))
+        assertThat(multiKeyMapWithMap[MetadataString("map")]).isInstanceOf(MetadataList::class.java)
+
+        val nonHexBytesMap = metadata.labels.getValue("6").json as MetadataMap
+        assertThat(nonHexBytesMap[MetadataString("bytes")]).isEqualTo(MetadataString("not-hex"))
+
+        val oddHexBytesMap = metadata.labels.getValue("7").json as MetadataMap
+        assertThat(oddHexBytesMap[MetadataString("bytes")]).isEqualTo(MetadataString("abc"))
+
+        val nonEntryMapArray = metadata.labels.getValue("8").json as MetadataMap
+        assertThat(nonEntryMapArray[MetadataString("map")]).isEqualTo(
+            MetadataList().apply {
+                add(MetadataString("north"))
+                add(MetadataString("south"))
+            }
+        )
+
+        val incompleteEntryMap = metadata.labels.getValue("9").json as MetadataMap
+        assertThat(incompleteEntryMap[MetadataString("map")]).isInstanceOf(MetadataList::class.java)
+
+        val nonIntWrapper = metadata.labels.getValue("10").json as MetadataMap
+        assertThat(nonIntWrapper[MetadataString("int")]).isEqualTo(MetadataString("forty-two"))
+
+        val nonStringWrapper = metadata.labels.getValue("11").json as MetadataMap
+        assertThat(nonStringWrapper[MetadataString("string")]).isEqualTo(MetadataInteger(BigInteger.valueOf(42)))
+
+        val nonListWrapper = metadata.labels.getValue("12").json as MetadataMap
+        assertThat(nonListWrapper[MetadataString("list")]).isEqualTo(MetadataString("csv"))
+
+        assertThat(metadata.labels.getValue("13")).isEqualTo(Label(cbor = "a10001", json = null))
+        assertThat(metadata.labels.getValue("14")).isEqualTo(Label(cbor = "a10001", json = null))
+
+        val untaggedMap = mapper.readValue("""{"msg":["hello"],"count":1}""", MetadataMap::class.java)
+        assertThat(untaggedMap[MetadataString("count")]).isEqualTo(MetadataInteger(BigInteger.ONE))
+
+        val untaggedList = mapper.readValue("""["hello", 7]""", MetadataList::class.java)
+        assertThat(untaggedList).containsExactly(MetadataString("hello"), MetadataInteger(BigInteger.valueOf(7))).inOrder()
+
+        listOf("true", "false", "1.5", "0.0", "null", "[true]", "[1.5]", "[null]", """{"a":true}""", """{"a":1.5}""", """{"a":null}""").forEach { invalid ->
+            assertThrows<JsonMappingException> { mapper.readValue(invalid, MetadataValue::class.java) }
+        }
+        listOf("true", "false", "1.5", "null", "42", "\"str\"", "[1]", """{"a":true}""", """{"a":1.5}""", """{"a":null}""").forEach { invalid ->
+            assertThrows<JsonMappingException> { mapper.readValue(invalid, MetadataMap::class.java) }
+        }
+        listOf("true", "false", "1.5", "null", "42", "\"str\"", """{"a":1}""", "[true]", "[1.5]", "[null]").forEach { invalid ->
+            assertThrows<JsonMappingException> { mapper.readValue(invalid, MetadataList::class.java) }
+        }
+    }
+
+    @Test
+    fun `metadata collections compare and hash by content`() {
+        val noSchema =
+            mapper.readValue(
+                """{"msg":["hello",42],"nested":{"a":1,"b":2}}""",
+                MetadataValue::class.java,
+            ) as MetadataMap
+        val detailedSchema =
+            mapper.readValue(
+                """{"map":[{"k":{"string":"nested"},"v":{"map":[{"k":{"string":"b"},"v":{"int":2}},{"k":{"string":"a"},"v":{"int":1}}]}},{"k":{"string":"msg"},"v":{"list":[{"string":"hello"},{"int":42}]}}]}""",
+                MetadataValue::class.java,
+            ) as MetadataMap
+
+        assertThat(noSchema).isEqualTo(detailedSchema)
+        assertThat(noSchema.hashCode()).isEqualTo(detailedSchema.hashCode())
+        assertThat(noSchema).isNotEqualTo(MetadataMap())
+
+        val differentMap =
+            mapper.readValue(
+                """{"msg":["hello",43],"nested":{"a":1,"b":2}}""",
+                MetadataValue::class.java,
+            ) as MetadataMap
+        assertThat(noSchema).isNotEqualTo(differentMap)
+
+        val listA = mapper.readValue("""["hello", 42]""", MetadataList::class.java)
+        val listB = mapper.readValue("""{"list":[{"string":"hello"},{"int":42}]}""", MetadataList::class.java)
+        val reversedList = mapper.readValue("""[42, "hello"]""", MetadataList::class.java)
+        assertThat(listA).isEqualTo(listB)
+        assertThat(listA.hashCode()).isEqualTo(listB.hashCode())
+        assertThat(listA).isNotEqualTo(reversedList)
+        assertThat(listA).isNotEqualTo(MetadataList())
+
+        val compositeKeyMap =
+            MetadataMap().apply {
+                put(listA, MetadataInteger(BigInteger.ONE))
+                put(reversedList, MetadataInteger(BigInteger.TWO))
+                put(noSchema, MetadataString("first"))
+                put(differentMap, MetadataString("second"))
+            }
+        assertThat(compositeKeyMap).hasSize(4)
+        assertThat(compositeKeyMap[listB]).isEqualTo(MetadataInteger(BigInteger.ONE))
+        assertThat(compositeKeyMap[detailedSchema]).isEqualTo(MetadataString("first"))
+    }
+
+    @Test
+    fun `picosecond instants normalize to nanosecond precision and reject invalid inputs`() {
+        val networkStart =
+            mapper.readValue(
+                """{"jsonrpc":"2.0","method":"queryNetwork/startTime","result":"2022-08-09T01:43:52.123456789987Z","id":"start"}""",
+                JsonRpcResponse::class.java,
+            ) as MsgQueryNetworkStartTimeResponse
+        assertThat(networkStart.result.value).isEqualTo(Instant.parse("2022-08-09T01:43:52.123456789Z"))
+
+        assertThat(mapper.readValue("\"2024-01-02T03:04:05Z\"", InstantResult::class.java).value)
+            .isEqualTo(Instant.parse("2024-01-02T03:04:05Z"))
+        assertThat(mapper.readValue("\"2024-01-02T03:04:05.123456789Z\"", InstantResult::class.java).value)
+            .isEqualTo(Instant.parse("2024-01-02T03:04:05.123456789Z"))
+        assertThat(mapper.readValue("\"2024-01-02T03:04:05.1234567899Z\"", InstantResult::class.java).value)
+            .isEqualTo(Instant.parse("2024-01-02T03:04:05.123456789Z"))
+        assertThat(mapper.readValue("\"2024-01-02T05:04:05.123456789987+02:00\"", InstantResult::class.java).value)
+            .isEqualTo(Instant.parse("2024-01-02T03:04:05.123456789Z"))
+        assertThat(mapper.readValue("\"2024-01-01T22:04:05.123456789987-05:00\"", InstantResult::class.java).value)
+            .isEqualTo(Instant.parse("2024-01-02T03:04:05.123456789Z"))
+
+        val shelleyGenesis =
+            mapper.readValue(
+                """{"era":"shelley","startTime":"2019-07-24T20:20:16.123456789654Z","networkMagic":1,"network":"testnet","activeSlotsCoefficient":"1/20","securityParameter":2160,"epochLength":432000,"slotsPerKesPeriod":129600,"maxKesEvolutions":62,"slotLength":{"milliseconds":1000},"updateQuorum":5,"maxLovelaceSupply":45000000000000000,"initialParameters":{"minFeeCoefficient":44,"minFeeConstant":{"ada":{"lovelace":155381}},"maxBlockBodySize":{"bytes":65536},"maxBlockHeaderSize":{"bytes":1100},"maxTransactionSize":{"bytes":16384},"stakeCredentialDeposit":{"ada":{"lovelace":2000000}},"stakePoolDeposit":{"ada":{"lovelace":500000000}},"stakePoolRetirementEpochBound":18,"desiredNumberOfStakePools":150,"stakePoolPledgeInfluence":"3/10","monetaryExpansion":"3/1000","treasuryExpansion":"1/5","federatedBlockProductionRatio":"1","extraEntropy":"neutral","minStakePoolCost":{"ada":{"lovelace":340000000}},"minUtxoDepositConstant":{"ada":{"lovelace":1000000}},"minUtxoDepositCoefficient":0,"version":{"major":2,"minor":0}},"initialDelegates":[],"initialFunds":{},"initialStakePools":{"stakePools":{},"delegators":{}}}""",
+                GenesisConfigResult::class.java,
+            ) as ShelleyGenesisConfigResult
+        assertThat(shelleyGenesis.startTime).isEqualTo(Instant.parse("2019-07-24T20:20:16.123456789Z"))
+
+        val byronGenesis =
+            mapper.readValue(
+                """{"era":"byron","genesisKeyHashes":[],"genesisDelegations":{},"startTime":"2017-09-23T21:44:51.987654321999Z","initialFunds":{},"initialVouchers":{},"securityParameter":2160,"networkMagic":764824073,"updatableParameters":{"scriptVersion":0,"slotDuration":20000,"maxBlockBodySize":{"bytes":2000000},"maxBlockHeaderSize":{"bytes":2000000},"maxTransactionSize":{"bytes":4096},"maxUpdateProposalSize":{"bytes":700},"multiPartyComputationThreshold":"1/2","heavyDelegationThreshold":"1/2","updateVoteThreshold":"1/2","updateProposalThreshold":"1/10","updateProposalTimeToLive":1000,"unlockStakeEpoch":18446744073709551615,"softForkInitThreshold":"9/10","softForkMinThreshold":"6/10","softForkDecrementThreshold":"1/20","minFeeConstant":{"ada":{"lovelace":155381}},"minFeeCoefficient":44}}""",
+                GenesisConfigResult::class.java,
+            ) as ByronGenesisConfigResult
+        assertThat(byronGenesis.startTime).isEqualTo(Instant.parse("2017-09-23T21:44:51.987654321Z"))
+
+        listOf(
+            "123",
+            "true",
+            "{}",
+            "[]",
+            "null",
+            "\"not-a-timestamp\"",
+            "\"2024-01-02T03:04:05.123456789abcZ\"",
+            "\"2024-01-02T03:04:05.123456789123\"",
+            "\"2024-01-02T03:04:05.Z\"",
+        ).forEach { invalid ->
+            assertThrows<JsonMappingException>("Expected Instant failure for $invalid") {
+                mapper.readValue(invalid, Instant::class.java)
+            }
+            if (invalid != "null") {
+                assertThrows<JsonMappingException>("Expected InstantResult failure for $invalid") {
+                    mapper.readValue(invalid, InstantResult::class.java)
+                }
+            }
+            assertThrows<JsonMappingException>("Expected response failure for $invalid") {
+                mapper.readValue(
+                    """{"jsonrpc":"2.0","method":"queryNetwork/startTime","result":$invalid,"id":"bad"}""",
+                    JsonRpcResponse::class.java,
+                )
+            }
+        }
     }
 
     private fun deepNativeScript(depth: Int): String =
