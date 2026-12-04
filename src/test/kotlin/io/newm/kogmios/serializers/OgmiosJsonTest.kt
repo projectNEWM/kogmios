@@ -3,6 +3,7 @@ package io.newm.kogmios.serializers
 import com.fasterxml.jackson.core.exc.StreamConstraintsException
 import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.TreeTraversingParser
 import com.google.common.truth.Truth.assertThat
 import io.newm.kogmios.protocols.messages.Cbor
 import io.newm.kogmios.protocols.messages.JsonRpcErrorResponse
@@ -75,14 +76,7 @@ class OgmiosJsonTest {
     fun `deep native scripts survive response decoding logging and encoding`() {
         val depth = 5_383
         val nativeScript = deepNativeScript(depth)
-        val json =
-            buildString {
-                append("""{"jsonrpc":"2.0","result":{"tip":{"slot":133883340,"id":"tip","height":5183974},"block":{"era":"conway","id":"block","ancestor":"parent","height":5183974,"slot":133883340,"size":{"bytes":1},"transactions":[{"id":"tx","spends":"inputs","inputs":[],"outputs":[{"address":"addr","value":{"ada":{"lovelace":0}},"script":{"language":"native","json":""")
-                append(nativeScript)
-                append("""}}],"fee":{"ada":{"lovelace":0}},"signatories":[],"scripts":{"script":{"language":"native","json":""")
-                append(nativeScript)
-                append("""}}}],"protocol":{"version":{"major":8,"minor":0}},"issuer":{"verificationKey":"vk","vrfVerificationKey":"vrf","operationalCertificate":{"count":1,"kes":{"period":1,"verificationKey":"kes"}},"leaderValue":{"output":"out","proof":"proof"}},"type":"praos"},"direction":"forward"},"method":"nextBlock","id":"id"}""")
-            }
+        val json = nextBlockResponseWithScript(nativeScript)
 
         val response = mapper.readValue(json, JsonRpcResponse::class.java) as MsgNextBlockResponse
         val result = response.result as RollForward
@@ -105,6 +99,256 @@ class OgmiosJsonTest {
                 .scripts!!
                 .getValue("script") as ScriptNative
         assertDeepSignature(roundTripScript.json, depth)
+
+        val reorderedResponse =
+            mapper.readValue(
+                nextBlockResponseWithScript(deepNativeScript(depth, reversedKeys = true)),
+                JsonRpcResponse::class.java,
+            ) as MsgNextBlockResponse
+        val reorderedScript =
+            ((reorderedResponse.result as RollForward).block as io.newm.kogmios.protocols.model.BlockPraos)
+                .transactions
+                .single()
+                .scripts!!
+                .getValue("script") as ScriptNative
+        val differentLeafResponse =
+            mapper.readValue(
+                nextBlockResponseWithScript(
+                    deepNativeScript(
+                        depth = depth,
+                        leafKeyHash = "00000000000000000000000000000000000000000000000000000000",
+                    ),
+                ),
+                JsonRpcResponse::class.java,
+            ) as MsgNextBlockResponse
+
+        assertThat(witness).isEqualTo(output)
+        assertThat(witness.hashCode()).isEqualTo(output.hashCode())
+        assertThat(witness).isEqualTo(reorderedScript)
+        assertThat(witness.hashCode()).isEqualTo(reorderedScript.hashCode())
+        assertThat(witness).isNotEqualTo(witness.copy(cbor = "00"))
+
+        assertThat(response).isEqualTo(roundTrip)
+        assertThat(response.hashCode()).isEqualTo(roundTrip.hashCode())
+        assertThat(response).isEqualTo(reorderedResponse)
+        assertThat(response.hashCode()).isEqualTo(reorderedResponse.hashCode())
+        assertThat(response).isNotEqualTo(differentLeafResponse)
+
+        val responseSet = hashSetOf(response)
+        assertThat(responseSet).contains(roundTrip)
+        assertThat(responseSet).contains(reorderedResponse)
+        assertThat(responseSet).doesNotContain(differentLeafResponse)
+
+        val scriptSet = hashSetOf(witness)
+        assertThat(scriptSet).contains(roundTripScript)
+        assertThat(scriptSet).contains(reorderedScript)
+        assertThat(scriptSet).doesNotContain(witness.copy(cbor = "00"))
+
+        val shallowNode = mapper.readTree(deepNativeScript(depth = 5, reversedKeys = true))
+        assertThat(ScriptNative(shallowNode, "deadbeef").hashCode())
+            .isEqualTo(31 * shallowNode.hashCode() + "deadbeef".hashCode())
+        val mixedNode = mapper.readTree("""{"emptyObj":{},"emptyArr":[],"nested":[[1,true,null,"x"],{"b":false,"a":2}]}""")
+        assertThat(ScriptNative(mixedNode, null).hashCode())
+            .isEqualTo(31 * mixedNode.hashCode())
+    }
+
+    @Test
+    fun `deep metadata lists and maps round trip and format iteratively`() {
+        val listDepth = 8_191
+        val expectedLeafInt = BigInteger("79223372036854775807")
+        val deepList = buildDeepMetadataList(listDepth, MetadataInteger(expectedLeafInt))
+
+        val formattedList = deepList.toString()
+        val expectedLeafText = "MetadataInteger(int=79223372036854775807)"
+        assertThat(formattedList.length).isEqualTo(listDepth * 16 + expectedLeafText.length)
+        assertThat(formattedList).startsWith("MetadataList([".repeat(4))
+        assertThat(formattedList).contains(expectedLeafText)
+        assertThat(formattedList).endsWith("])".repeat(4))
+
+        val encodedList = mapper.writeValueAsString(deepList)
+        val decodedList = mapper.readValue(encodedList, MetadataValue::class.java)
+        assertDeepMetadataListLeaf(decodedList, listDepth, expectedLeafInt)
+        assertThat(decodedList).isEqualTo(deepList)
+        assertThat(decodedList.hashCode()).isEqualTo(deepList.hashCode())
+        assertDeepMetadataListLeaf(
+            mapper.readValue(encodedList, MetadataList::class.java),
+            listDepth,
+            expectedLeafInt,
+        )
+        TreeTraversingParser(mapper.readTree(encodedList), mapper).use { parser ->
+            assertThat(parser.currentToken()).isNull()
+            assertDeepMetadataListLeaf(
+                mapper.readValue(parser, MetadataValue::class.java),
+                listDepth,
+                expectedLeafInt,
+            )
+        }
+
+        val rpcListDepth = 8_180
+        val rpcMetadataJson =
+            buildString {
+                append("""{"jsonrpc":"2.0","result":{"tip":{"slot":133883340,"id":"tip","height":5183974},"block":{"era":"conway","id":"block","ancestor":"parent","height":5183974,"slot":133883340,"size":{"bytes":1},"transactions":[{"id":"tx","spends":"inputs","inputs":[],"outputs":[],"fee":{"ada":{"lovelace":0}},"signatories":[],"metadata":{"hash":"meta","labels":{"674":{"json":""")
+                repeat(rpcListDepth) { append("""{"list":[""") }
+                append("""{"int":79223372036854775807}""")
+                repeat(rpcListDepth) { append("]}") }
+                append("""}}}}],"protocol":{"version":{"major":8,"minor":0}},"issuer":{"verificationKey":"vk","vrfVerificationKey":"vrf","operationalCertificate":{"count":1,"kes":{"period":1,"verificationKey":"kes"}},"leaderValue":{"output":"out","proof":"proof"}},"type":"praos"},"direction":"forward"},"method":"nextBlock","id":"id"}""")
+            }
+        val rpcResponse = mapper.readValue(rpcMetadataJson, JsonRpcResponse::class.java) as MsgNextBlockResponse
+        val rpcLabelValue =
+            ((rpcResponse.result as RollForward).block as io.newm.kogmios.protocols.model.BlockPraos)
+                .transactions
+                .single()
+                .metadata!!
+                .labels
+                .getValue("674")
+                .json!!
+        assertDeepMetadataListLeaf(rpcLabelValue, rpcListDepth, expectedLeafInt)
+        rpcResponse.toString()
+        val encodedRpcResponse = mapper.writeValueAsString(rpcResponse)
+        val roundTripRpcResponse = mapper.readValue(encodedRpcResponse, JsonRpcResponse::class.java) as MsgNextBlockResponse
+        val roundTripRpcLabelValue =
+            ((roundTripRpcResponse.result as RollForward).block as io.newm.kogmios.protocols.model.BlockPraos)
+                .transactions
+                .single()
+                .metadata!!
+                .labels
+                .getValue("674")
+                .json!!
+        assertDeepMetadataListLeaf(roundTripRpcLabelValue, rpcListDepth, expectedLeafInt)
+
+        val mapDepth = 5_461
+        val deepMap = buildDeepNestedKeyMetadataMap(mapDepth)
+        val formattedMap = deepMap.toString()
+        assertThat(formattedMap).startsWith("MetadataMap({".repeat(4))
+        assertThat(formattedMap).contains("MetadataString(string=leaf-key):MetadataInteger(int=0)}")
+        assertThat(formattedMap).endsWith(":MetadataInteger(int=${mapDepth - 1})})")
+
+        val encodedMap = mapper.writeValueAsString(deepMap)
+        val decodedMap = mapper.readValue(encodedMap, MetadataValue::class.java)
+        assertDeepNestedKeyMetadataMap(decodedMap, mapDepth)
+        assertThat(decodedMap).isEqualTo(deepMap)
+        assertThat(decodedMap.hashCode()).isEqualTo(deepMap.hashCode())
+        assertDeepNestedKeyMetadataMap(mapper.readValue(encodedMap, MetadataMap::class.java), mapDepth)
+    }
+
+    @Test
+    fun `metadata reads and writes beyond configured depth fail with StreamConstraintsException`() {
+        val overLimitListDepth = 8_192
+        val overLimitListJson =
+            buildString {
+                repeat(overLimitListDepth) { append("""{"list":[""") }
+                append("""{"int":0}""")
+                repeat(overLimitListDepth) { append("]}") }
+            }
+        assertThrows<StreamConstraintsException> {
+            mapper.readValue(overLimitListJson, MetadataValue::class.java)
+        }
+        assertThrows<StreamConstraintsException> {
+            mapper.readValue(overLimitListJson, MetadataList::class.java)
+        }
+        val overLimitList = buildDeepMetadataList(overLimitListDepth, MetadataInteger(BigInteger.ZERO))
+        assertThrows<StreamConstraintsException> {
+            mapper.writeValueAsString(overLimitList)
+        }
+
+        val overLimitMapDepth = 5_462
+        val overLimitMapJson =
+            buildString {
+                repeat(overLimitMapDepth) { append("""{"map":[{"k":""") }
+                append("""{"string":"leaf-key"}""")
+                repeat(overLimitMapDepth) { append(""","v":{"int":0}}]}""") }
+            }
+        assertThrows<StreamConstraintsException> {
+            mapper.readValue(overLimitMapJson, MetadataValue::class.java)
+        }
+        assertThrows<StreamConstraintsException> {
+            mapper.readValue(overLimitMapJson, MetadataMap::class.java)
+        }
+        val overLimitMap = buildDeepNestedKeyMetadataMap(overLimitMapDepth)
+        assertThrows<StreamConstraintsException> {
+            mapper.writeValueAsString(overLimitMap)
+        }
+    }
+
+    @Test
+    fun `metadata codecs and formatting handle unordered map entries cycles and malformed inputs`() {
+        val complexJson =
+            """{"map":[{"v":{"bytes":"cafe"},"k":{"list":[{"string":"nested-key"}]}},{"v":{"list":[{"int":-99},{"map":[]},{"list":[]}]},"k":{"map":[{"v":{"string":"inner-val"},"k":{"int":1}}]}}]}"""
+        val decoded = mapper.readValue(complexJson, MetadataValue::class.java) as MetadataMap
+        assertThat(decoded).hasSize(2)
+        val entries = decoded.entries.toList()
+        val firstKey = entries[0].key as MetadataList
+        assertThat(firstKey.single()).isEqualTo(MetadataString("nested-key"))
+        assertThat(entries[0].value).isEqualTo(MetadataBytes("cafe"))
+        val secondKey = entries[1].key as MetadataMap
+        assertThat(secondKey[MetadataInteger(BigInteger.ONE)]).isEqualTo(MetadataString("inner-val"))
+        val secondValue = entries[1].value as MetadataList
+        assertThat(secondValue[0]).isEqualTo(MetadataInteger(BigInteger.valueOf(-99)))
+        assertThat(secondValue[1] as MetadataMap).isEmpty()
+        assertThat(secondValue[2] as MetadataList).isEmpty()
+
+        assertThat(MetadataMap().toString()).isEqualTo("MetadataMap()")
+        assertThat(MetadataList().toString()).isEqualTo("MetadataList([])")
+        assertThat(decoded.toString())
+            .isEqualTo(
+                "MetadataMap({MetadataList([MetadataString(string=nested-key)]):MetadataBytes(bytes=cafe)}, {MetadataMap({MetadataInteger(int=1):MetadataString(string=inner-val)}):MetadataList([MetadataInteger(int=-99), MetadataMap(), MetadataList([])])})",
+            )
+        val roundTripComplex = mapper.readValue(mapper.writeValueAsString(decoded), MetadataMap::class.java)
+        assertThat(roundTripComplex).isEqualTo(decoded)
+        assertThat(roundTripComplex.hashCode()).isEqualTo(decoded.hashCode())
+        assertThat(roundTripComplex.toString()).isEqualTo(decoded.toString())
+
+        val sharedLeafList = MetadataList().apply { add(MetadataString("shared")) }
+        val dagList =
+            MetadataList().apply {
+                add(sharedLeafList)
+                add(sharedLeafList)
+            }
+        assertThat(dagList.toString())
+            .isEqualTo("MetadataList([MetadataList([MetadataString(string=shared)]), MetadataList([MetadataString(string=shared)])])")
+        assertThat(mapper.writeValueAsString(dagList))
+            .isEqualTo("""{"list":[{"list":[{"string":"shared"}]},{"list":[{"string":"shared"}]}]}""")
+
+        val cyclicList = MetadataList()
+        cyclicList.add(cyclicList)
+        assertThat(cyclicList.toString()).isEqualTo("MetadataList([MetadataList([...])])")
+        assertThrows<JsonMappingException> { mapper.writeValueAsString(cyclicList) }
+        assertThat(assertThrows<IllegalArgumentException> { mapper.valueToTree<JsonNode>(cyclicList) })
+            .hasCauseThat()
+            .isInstanceOf(JsonMappingException::class.java)
+
+        val cyclicMap = MetadataMap()
+        cyclicMap[MetadataString("self")] = cyclicMap
+        assertThat(cyclicMap.toString()).isEqualTo("MetadataMap({MetadataString(string=self):MetadataMap({...})})")
+        assertThrows<JsonMappingException> { mapper.writeValueAsString(cyclicMap) }
+        assertThat(assertThrows<IllegalArgumentException> { mapper.valueToTree<JsonNode>(cyclicMap) })
+            .hasCauseThat()
+            .isInstanceOf(JsonMappingException::class.java)
+
+        val cyclicKeyMap = MetadataMap()
+        cyclicKeyMap[cyclicKeyMap] = MetadataInteger(BigInteger.ONE)
+        assertThat(cyclicKeyMap.toString()).isEqualTo("MetadataMap({MetadataMap({...}):MetadataInteger(int=1)})")
+        assertThrows<JsonMappingException> { mapper.writeValueAsString(cyclicKeyMap) }
+
+        listOf(
+            """{"int":1.5}""",
+            """{"bytes":null}""",
+            """{"map":[{"k":null,"v":{"int":1}}]}""",
+            """true""",
+            """false""",
+            """1.5""",
+            """null""",
+        ).forEach { invalid ->
+            assertThrows<JsonMappingException> {
+                mapper.readValue(invalid, MetadataValue::class.java)
+            }
+        }
+        assertThrows<JsonMappingException> {
+            mapper.readValue("""[1]""", MetadataMap::class.java)
+        }
+        assertThrows<JsonMappingException> {
+            mapper.readValue("""{"int":1}""", MetadataList::class.java)
+        }
     }
 
     @Test
@@ -646,12 +890,79 @@ class OgmiosJsonTest {
         }
     }
 
-    private fun deepNativeScript(depth: Int): String =
+    private fun nextBlockResponseWithScript(nativeScript: String): String =
         buildString {
-            repeat(depth) { append("""{"clause":"all","from":[""") }
-            append("""{"clause":"signature","from":"ba386209c0f81f9570b6feb45cedc2649144440157677c720bfd314a"}""")
-            repeat(depth) { append("]}") }
+            append("""{"jsonrpc":"2.0","result":{"tip":{"slot":133883340,"id":"tip","height":5183974},"block":{"era":"conway","id":"block","ancestor":"parent","height":5183974,"slot":133883340,"size":{"bytes":1},"transactions":[{"id":"tx","spends":"inputs","inputs":[],"outputs":[{"address":"addr","value":{"ada":{"lovelace":0}},"script":{"language":"native","json":""")
+            append(nativeScript)
+            append("""}}],"fee":{"ada":{"lovelace":0}},"signatories":[],"scripts":{"script":{"language":"native","json":""")
+            append(nativeScript)
+            append("""}}}],"protocol":{"version":{"major":8,"minor":0}},"issuer":{"verificationKey":"vk","vrfVerificationKey":"vrf","operationalCertificate":{"count":1,"kes":{"period":1,"verificationKey":"kes"}},"leaderValue":{"output":"out","proof":"proof"}},"type":"praos"},"direction":"forward"},"method":"nextBlock","id":"id"}""")
         }
+
+    private fun deepNativeScript(
+        depth: Int,
+        reversedKeys: Boolean = false,
+        leafKeyHash: String = "ba386209c0f81f9570b6feb45cedc2649144440157677c720bfd314a",
+    ): String =
+        buildString {
+            if (reversedKeys) {
+                repeat(depth) { append("""{"from":[""") }
+                append("""{"from":"$leafKeyHash","clause":"signature"}""")
+                repeat(depth) { append("""],"clause":"all"}""") }
+            } else {
+                repeat(depth) { append("""{"clause":"all","from":[""") }
+                append("""{"clause":"signature","from":"$leafKeyHash"}""")
+                repeat(depth) { append("]}") }
+            }
+        }
+
+    private fun buildDeepMetadataList(
+        depth: Int,
+        leaf: MetadataValue,
+    ): MetadataList {
+        var current = leaf
+        repeat(depth) {
+            current = MetadataList().apply { add(current) }
+        }
+        return current as MetadataList
+    }
+
+    private fun assertDeepMetadataListLeaf(
+        root: MetadataValue,
+        depth: Int,
+        expectedInt: BigInteger,
+    ) {
+        var current = root
+        repeat(depth) {
+            current = (current as MetadataList).single()
+        }
+        assertThat((current as MetadataInteger).int).isEqualTo(expectedInt)
+    }
+
+    private fun buildDeepNestedKeyMetadataMap(depth: Int): MetadataMap {
+        var current: MetadataValue = MetadataString("leaf-key")
+        repeat(depth) { level ->
+            current =
+                MetadataMap().apply {
+                    put(current, MetadataInteger(BigInteger.valueOf(level.toLong())))
+                }
+        }
+        return current as MetadataMap
+    }
+
+    private fun assertDeepNestedKeyMetadataMap(
+        root: MetadataValue,
+        depth: Int,
+    ) {
+        var current = root
+        for (level in (depth - 1) downTo 0) {
+            val map = current as MetadataMap
+            val entry = map.entries.single()
+            assertThat((entry.value as MetadataInteger).int).isEqualTo(BigInteger.valueOf(level.toLong()))
+            current = entry.key
+        }
+        assertThat(current).isEqualTo(MetadataString("leaf-key"))
+    }
 
     private fun assertDeepSignature(
         root: JsonNode,
