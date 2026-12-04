@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"nextBlock","result":{"direction":"backward","point":{"slot":91417,"id":"669a732175334596ca3cdec2c235b0f4f75a22c0e2a42fb49128341c4f3d3b90"},"tip":{"slot":13525,"id":"50658009666b7d2254f4e38dd114d748229a74acf54ada084f57d16d8ec2360b","height":15414825}},"id":"xE2s5sVi1pzm"}

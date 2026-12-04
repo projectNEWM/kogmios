@@ -179,7 +179,7 @@ internal class StateQueryClientImpl(
             request =
                 MsgQuery(
                     method = MsgQuery.METHOD_QUERY_NETWORK_GENESIS_CONFIGURATION,
-                    params = ParamsGenesisConfig(era.name.lowercase()),
+                    params = ParamsGenesisConfig(era.wireValue),
                 ),
             timeoutMs = timeoutMs,
         )

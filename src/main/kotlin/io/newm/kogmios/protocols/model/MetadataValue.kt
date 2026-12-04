@@ -1,7 +1,9 @@
 package io.newm.kogmios.protocols.model
 
 import com.fasterxml.jackson.annotation.JsonProperty
-
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.annotation.JsonSerialize
+import io.newm.kogmios.serializers.DeepJsonNodeSerializer
 import java.math.BigInteger
 
 sealed interface MetadataValue
@@ -42,4 +44,9 @@ data class MetadataBytes(
     @param:JsonProperty(value = "bytes", required = true)
     @get:JsonProperty("bytes")
     val bytes: String,
+) : MetadataValue
+
+data class MetadataJson(
+    @get:JsonSerialize(using = DeepJsonNodeSerializer::class)
+    val value: JsonNode,
 ) : MetadataValue
