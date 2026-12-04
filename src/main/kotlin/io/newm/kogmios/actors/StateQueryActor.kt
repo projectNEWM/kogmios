@@ -25,6 +25,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -199,108 +200,134 @@ internal class StateQueryActor(
     }
 
     private suspend fun handleAcquire(cmd: Command.AcquireCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val response: MsgAcquireResponse =
-                context.executeRpc(
-                    request = MsgAcquire(params = cmd.pointOrOrigin),
-                    timeoutMs = cmd.timeoutMs,
-                )
-            state = State.Acquired(response.result.point)
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: KogmiosException) {
-            if (e.jsonRpcErrorResponse.error is FailedToAcquirePointFault) {
-                state = State.Idle
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    val response: MsgAcquireResponse =
+                        context.executeRpc(
+                            request = MsgAcquire(params = cmd.pointOrOrigin),
+                            timeoutMs = cmd.timeoutMs,
+                        )
+                    state = State.Acquired(response.result.point)
+                    response
+                } catch (e: KogmiosException) {
+                    if (e.jsonRpcErrorResponse.error is FailedToAcquirePointFault) {
+                        state = State.Idle
+                    }
+                    throw e
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
             }
-            cmd.reply.completeExceptionally(e)
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleAcquireTip(cmd: Command.AcquireTipCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val response =
-                withOptionalTimeout(cmd.timeoutMs) {
-                    var lastException: KogmiosException? = null
-                    repeat(3) {
-                        val session = context.ensureSession()
-                        val tipMsg = MsgQuery(method = MsgQuery.METHOD_QUERY_NETWORK_TIP)
-                        val tipDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
-                        session.enqueue(tipMsg, tipDeferred)
-                        val tipResponse = tipDeferred.await() as MsgQueryTipResponse
-                        val point = Point(tipResponse.result.toPointDetail())
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    val response =
+                        withOptionalTimeout(cmd.timeoutMs) {
+                            var lastException: KogmiosException? = null
+                            repeat(3) {
+                                val session = context.ensureSession()
+                                val tipMsg = MsgQuery(method = MsgQuery.METHOD_QUERY_NETWORK_TIP)
+                                val tipDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
+                                session.enqueue(tipMsg, tipDeferred)
+                                val tipResponse = tipDeferred.await() as MsgQueryTipResponse
+                                val point = Point(tipResponse.result.toPointDetail())
 
-                        val acquireMsg = MsgAcquire(params = point)
-                        val acquireDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
-                        session.enqueue(acquireMsg, acquireDeferred)
-                        try {
-                            return@withOptionalTimeout acquireDeferred.await() as MsgAcquireResponse
-                        } catch (e: KogmiosException) {
-                            if (e.jsonRpcErrorResponse.error is FailedToAcquirePointFault) {
-                                state = State.Idle
-                                lastException = e
-                            } else {
-                                throw e
+                                val acquireMsg = MsgAcquire(params = point)
+                                val acquireDeferred = CompletableDeferred<JsonRpcSuccessResponse>()
+                                session.enqueue(acquireMsg, acquireDeferred)
+                                try {
+                                    return@withOptionalTimeout acquireDeferred.await() as MsgAcquireResponse
+                                } catch (e: KogmiosException) {
+                                    if (e.jsonRpcErrorResponse.error is FailedToAcquirePointFault) {
+                                        state = State.Idle
+                                        lastException = e
+                                    } else {
+                                        throw e
+                                    }
+                                }
                             }
+                            throw lastException!!
                         }
-                    }
-                    throw lastException!!
+                    state = State.Acquired(response.result.point)
+                    response
+                } finally {
+                    activeRpcCount.decrementAndGet()
                 }
-            state = State.Acquired(response.result.point)
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+            }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleRelease(cmd: Command.ReleaseCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val response: MsgReleaseResponse =
-                context.executeRpc(
-                    request = MsgRelease(),
-                    timeoutMs = cmd.timeoutMs,
-                )
-            state = State.Idle
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    val response: MsgReleaseResponse =
+                        context.executeRpc(
+                            request = MsgRelease(),
+                            timeoutMs = cmd.timeoutMs,
+                        )
+                    state = State.Idle
+                    response
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
+            }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleQuery(cmd: Command.QueryCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val response: JsonRpcSuccessResponse =
-                context.executeRpc(
-                    request = cmd.request,
-                    timeoutMs = cmd.timeoutMs,
-                )
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    context.executeRpc<JsonRpcSuccessResponse>(
+                        request = cmd.request,
+                        timeoutMs = cmd.timeoutMs,
+                    )
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
+            }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 }

@@ -229,93 +229,121 @@ internal class ChainSyncActor(
     }
 
     private suspend fun handleFindIntersect(cmd: Command.FindIntersectCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            ensureNoActiveStream()
-            val session = drainOrRecycleAndEnsureSession()
-            val response = sendFindIntersectOn(session, cmd.points, cmd.timeoutMs)
-            state = State.Intersected(response.result.intersection)
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    ensureNoActiveStream()
+                    val session = drainOrRecycleAndEnsureSession()
+                    val response = sendFindIntersectOn(session, cmd.points, cmd.timeoutMs)
+                    state = State.Intersected(response.result.intersection)
+                    response
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
+            }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleNextBlock(cmd: Command.NextBlockCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            ensureNoActiveStream()
-            val session = drainOrRecycleAndEnsureSession()
-            val deferred = enqueueNextBlockOn(session)
-            try {
-                val response =
-                    withOptionalTimeout(cmd.timeoutMs) {
-                        deferred.await()
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    ensureNoActiveStream()
+                    val session = drainOrRecycleAndEnsureSession()
+                    val deferred = enqueueNextBlockOn(session)
+                    try {
+                        withOptionalTimeout(cmd.timeoutMs) {
+                            deferred.await()
+                        }
+                    } catch (timeoutOrCancel: CancellationException) {
+                        if (!deferred.isCompleted) {
+                            drainingDeferreds.add(deferred)
+                        }
+                        throw timeoutOrCancel
                     }
-                cmd.reply.complete(response)
-            } catch (timeoutOrCancel: CancellationException) {
-                if (!deferred.isCompleted) {
-                    drainingDeferreds.add(deferred)
+                } finally {
+                    activeRpcCount.decrementAndGet()
                 }
-                cmd.reply.completeExceptionally(timeoutOrCancel)
             }
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleStartResume(cmd: Command.StartResumeCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            ensureNoActiveStream()
-            val session = drainOrRecycleAndEnsureSession()
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    ensureNoActiveStream()
+                    val session = drainOrRecycleAndEnsureSession()
 
-            val targetPoints =
-                when {
-                    cmd.points != null -> {
-                        cmd.points
+                    val targetPoints =
+                        when {
+                            cmd.points != null -> {
+                                cmd.points
+                            }
+
+                            state is State.Intersected -> {
+                                null
+                            }
+
+                            else -> {
+                                val tipResponse = sendQueryTipOn(session, DEFAULT_REQUEST_TIMEOUT_MS)
+                                listOf(tipResponse.result.toPointDetail())
+                            }
+                        }
+
+                    if (targetPoints != null) {
+                        val intersectResponse = sendFindIntersectOn(session, targetPoints, DEFAULT_REQUEST_TIMEOUT_MS)
+                        state = State.Intersected(intersectResponse.result.intersection)
                     }
 
-                    state is State.Intersected -> {
-                        null
+                    val token = tokenGenerator.incrementAndGet()
+                    val initialWindow = ArrayList<CompletableDeferred<MsgNextBlockResponse>>(cmd.inFlight)
+                    repeat(cmd.inFlight) {
+                        initialWindow.add(enqueueNextBlockOn(session))
                     }
 
-                    else -> {
-                        val tipResponse = sendQueryTipOn(session, DEFAULT_REQUEST_TIMEOUT_MS)
-                        listOf(tipResponse.result.toPointDetail())
-                    }
+                    val stream =
+                        ResumeStream(
+                            token = token,
+                            collectorJob = cmd.collectorJob,
+                            session = session,
+                            initialWindow = initialWindow,
+                        )
+                    activeStream = stream
+                    state = State.Streaming(token)
+                    stream
+                } finally {
+                    activeRpcCount.decrementAndGet()
                 }
-
-            if (targetPoints != null) {
-                val intersectResponse = sendFindIntersectOn(session, targetPoints, DEFAULT_REQUEST_TIMEOUT_MS)
-                state = State.Intersected(intersectResponse.result.intersection)
             }
-
-            val token = tokenGenerator.incrementAndGet()
-            val initialWindow = ArrayList<CompletableDeferred<MsgNextBlockResponse>>(cmd.inFlight)
-            repeat(cmd.inFlight) {
-                initialWindow.add(enqueueNextBlockOn(session))
-            }
-
-            val stream = ResumeStream(token = token, collectorJob = cmd.collectorJob, session = session, initialWindow = initialWindow)
-            activeStream = stream
-            state = State.Streaming(token)
-            cmd.reply.complete(stream)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleStopResume(cmd: Command.StopResumeCmd) {

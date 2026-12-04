@@ -290,12 +290,26 @@ class MockOgmiosServer(
         suspend fun runLoop() {
             val outboundWriter =
                 connScope.launch {
+                    val readyBatch = ArrayList<String>(64)
                     for (item in outboundPipeline) {
                         val remainingNanos = item.deliverAtNanos - System.nanoTime()
                         if (remainingNanos > 0L) {
                             delay((remainingNanos + 999_999L) / 1_000_000L)
                         }
-                        sendTextFrame(item.payload)
+                        readyBatch.clear()
+                        readyBatch.add(item.payload)
+                        while (true) {
+                            // Do not consume next item unless its RTT deadline has also arrived
+                            val peek = outboundPipeline.tryReceive().getOrNull() ?: break
+                            val nextRemaining = peek.deliverAtNanos - System.nanoTime()
+                            if (nextRemaining > 0L) {
+                                sendTextFrames(readyBatch)
+                                readyBatch.clear()
+                                delay((nextRemaining + 999_999L) / 1_000_000L)
+                            }
+                            readyBatch.add(peek.payload)
+                        }
+                        sendTextFrames(readyBatch)
                     }
                 }
 
@@ -666,12 +680,14 @@ class MockOgmiosServer(
             }
         }
 
-        private suspend fun sendTextFrame(text: String) {
-            if (connectionClosed.get()) return
-            val payload = text.toByteArray(StandardCharsets.UTF_8)
+        private suspend fun sendTextFrames(texts: List<String>) {
+            if (texts.isEmpty() || connectionClosed.get()) return
             writeMutex.withLock {
                 if (!connectionClosed.get()) {
-                    writeFrame(output, 0x1, payload)
+                    for (text in texts) {
+                        writeFrame(output, 0x1, text.toByteArray(StandardCharsets.UTF_8), flush = false)
+                    }
+                    output.flush()
                 }
             }
         }
@@ -764,6 +780,7 @@ class MockOgmiosServer(
             output: OutputStream,
             opcode: Int,
             payload: ByteArray,
+            flush: Boolean = true,
         ) {
             output.write(0x80 or (opcode and 0x0F))
             val size = payload.size
@@ -787,7 +804,9 @@ class MockOgmiosServer(
                 }
             }
             output.write(payload)
-            output.flush()
+            if (flush) {
+                output.flush()
+            }
         }
 
         private fun readByteExact(input: InputStream): Int {

@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 internal class TxSubmitActor(
@@ -37,22 +39,27 @@ internal class TxSubmitActor(
     init {
         context.launch {
             for (cmd in inbox) {
-                activeRpcCount.incrementAndGet()
-                try {
-                    val response: JsonRpcSuccessResponse =
-                        context.executeRpc(
-                            request = cmd.request,
-                            timeoutMs = cmd.timeoutMs,
-                        )
-                    cmd.reply.complete(response)
-                } catch (e: CancellationException) {
-                    cmd.reply.completeExceptionally(e)
-                    throw e
-                } catch (e: Throwable) {
-                    cmd.reply.completeExceptionally(e)
-                } finally {
-                    activeRpcCount.decrementAndGet()
-                }
+                val outcome =
+                    runCatching {
+                        activeRpcCount.incrementAndGet()
+                        try {
+                            context.executeRpc<JsonRpcSuccessResponse>(
+                                request = cmd.request,
+                                timeoutMs = cmd.timeoutMs,
+                            )
+                        } finally {
+                            activeRpcCount.decrementAndGet()
+                        }
+                    }
+                outcome.fold(
+                    onSuccess = { cmd.reply.complete(it) },
+                    onFailure = { e ->
+                        cmd.reply.completeExceptionally(e)
+                        if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                            throw e
+                        }
+                    },
+                )
             }
         }
     }

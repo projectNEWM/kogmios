@@ -90,6 +90,14 @@ class InteractionContextAndActorsTest {
                     val seqElapsedSec = (System.nanoTime() - seqStartNanos) / 1_000_000_000.0
                     val sequentialRate = sequentialSample / seqElapsedSec
 
+                    // Warm up pipelined resume path (JIT + Jackson + WebSocket coroutine pipeline) before timing
+                    val warmupEvents =
+                        chainSync
+                            .resume(points = listOf(OriginString()), inFlight = 50)
+                            .take(60)
+                            .toList()
+                    assertThat(warmupEvents).hasSize(60)
+
                     // Measure pipelined resume(inFlight = 50) over the 10ms RTT server
                     val startNanos = System.nanoTime()
                     val events =
@@ -312,9 +320,14 @@ class InteractionContextAndActorsTest {
                     assertThat(initial.result.slot).isEqualTo(BigInteger.valueOf(50_000L))
                     assertThat(server.acquireMempoolRequestCount.get()).isEqualTo(1)
 
-                    // Start second acquireMempool with a short 80ms caller timeout so it cancels while blocked on server
+                    // Start second acquireMempool with a short caller timeout so it cancels while blocked on server
                     assertThrows<TimeoutCancellationException> {
-                        txMonitor.acquireMempool(timeoutMs = 80L)
+                        txMonitor.acquireMempool(timeoutMs = 100L)
+                    }
+                    withTimeout(2_000L) {
+                        while (server.acquireMempoolRequestCount.get() < 2) {
+                            delay(5L)
+                        }
                     }
                     assertThat(server.acquireMempoolRequestCount.get()).isEqualTo(2)
 
@@ -693,6 +706,51 @@ class InteractionContextAndActorsTest {
                         }
                     assertThat(epochVal).isEqualTo(2L)
                     assertThat(oneTime.isConnected).isFalse()
+                }
+            }
+        }
+
+    @Test
+    fun `actors survive finite request timeouts and repeated active-state disconnects never race isConnected`() =
+        runBlocking {
+            MockOgmiosServer(initialBlockCount = 5, rttMs = 120L).use { slowServer ->
+                createInteractionContext(websocketHost = "localhost", websocketPort = slowServer.port).use { context ->
+                    val stateQuery = createStateQueryClient(context)
+                    val txSubmit = createTxSubmitClient(context)
+                    assertThat(context.connect()).isTrue()
+
+                    // Finite per-request timeouts throw TimeoutCancellationException without killing actor coroutines
+                    assertThrows<TimeoutCancellationException> {
+                        stateQuery.blockHeight(timeoutMs = 20L)
+                    }
+                    assertThrows<TimeoutCancellationException> {
+                        txSubmit.submit("deadbeef", timeoutMs = 20L)
+                    }
+
+                    slowServer.rttMs = 0L
+                    assertThat(stateQuery.blockHeight().result.value).isEqualTo(5L)
+                    assertThat(
+                        txSubmit
+                            .submit("deadbeef")
+                            .result.transaction.id
+                    ).isEqualTo("submitted-deadbeef")
+
+                    // Repeated active-state disconnects must atomically latch uncleanDisconnectCause before isConnected turns false
+                    repeat(10) {
+                        stateQuery.acquireTip()
+                        val before = slowServer.totalWebSocketConnections.get()
+                        slowServer.closeAllActiveWebSocketsFromServer(sendCloseFrame = it % 2 == 0)
+                        withTimeout(2_000L) {
+                            while (context.isConnected) {
+                                delay(1L)
+                            }
+                        }
+                        assertThrows<IOException> {
+                            stateQuery.epoch()
+                        }
+                        assertThat(slowServer.totalWebSocketConnections.get()).isEqualTo(before)
+                        assertThat(context.reconnect()).isTrue()
+                    }
                 }
             }
         }

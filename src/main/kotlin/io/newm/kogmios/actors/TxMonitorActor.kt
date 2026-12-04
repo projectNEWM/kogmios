@@ -15,6 +15,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -192,67 +194,87 @@ internal class TxMonitorActor(
             cmd.reply.complete(typedDeferred)
         } catch (e: CancellationException) {
             cmd.reply.completeExceptionally(e)
-            throw e
+            if (!currentCoroutineContext().job.isActive) {
+                throw e
+            }
         } catch (e: Throwable) {
             cmd.reply.completeExceptionally(e)
         }
     }
 
     private fun handleFinishAcquire(cmd: Command.FinishAcquireCmd) {
-        if (pendingAcquire === cmd.deferred) {
+        val wasCurrentPending = pendingAcquire === cmd.deferred
+        if (wasCurrentPending) {
             pendingAcquire = null
         }
-        if (cmd.succeeded && cmd.deferred.isCompleted && cmd.deferred.getCompletionExceptionOrNull() == null) {
-            state = State.Acquired(
-                cmd.deferred
-                    .getCompleted()
-                    .result.slot
-            )
+        if (wasCurrentPending &&
+            cmd.succeeded &&
+            cmd.deferred.isCompleted &&
+            cmd.deferred.getCompletionExceptionOrNull() == null
+        ) {
+            state =
+                State.Acquired(
+                    cmd.deferred
+                        .getCompleted()
+                        .result.slot,
+                )
         }
         cmd.reply.complete(Unit)
     }
 
     private suspend fun handleReleaseMempool(cmd: Command.ReleaseMempoolCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val unclaimed = pendingAcquire
-            if (unclaimed != null && unclaimed.isCompleted) {
-                pendingAcquire = null
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    val unclaimed = pendingAcquire
+                    if (unclaimed != null && unclaimed.isCompleted) {
+                        pendingAcquire = null
+                    }
+                    val response: MsgReleaseMempoolResponse =
+                        context.executeRpc(
+                            request = MsgReleaseMempool(),
+                            timeoutMs = cmd.timeoutMs,
+                        )
+                    state = State.Idle
+                    pendingAcquire = null
+                    response
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
             }
-            val response: MsgReleaseMempoolResponse =
-                context.executeRpc(
-                    request = MsgReleaseMempool(),
-                    timeoutMs = cmd.timeoutMs,
-                )
-            state = State.Idle
-            pendingAcquire = null
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 
     private suspend fun handleQueryMempool(cmd: Command.QueryMempoolCmd) {
-        activeRpcCount.incrementAndGet()
-        try {
-            val response: JsonRpcSuccessResponse =
-                context.executeRpc(
-                    request = cmd.request,
-                    timeoutMs = cmd.timeoutMs,
-                )
-            cmd.reply.complete(response)
-        } catch (e: CancellationException) {
-            cmd.reply.completeExceptionally(e)
-            throw e
-        } catch (e: Throwable) {
-            cmd.reply.completeExceptionally(e)
-        } finally {
-            activeRpcCount.decrementAndGet()
-        }
+        val outcome =
+            runCatching {
+                activeRpcCount.incrementAndGet()
+                try {
+                    context.executeRpc<JsonRpcSuccessResponse>(
+                        request = cmd.request,
+                        timeoutMs = cmd.timeoutMs,
+                    )
+                } finally {
+                    activeRpcCount.decrementAndGet()
+                }
+            }
+        outcome.fold(
+            onSuccess = { cmd.reply.complete(it) },
+            onFailure = { e ->
+                cmd.reply.completeExceptionally(e)
+                if (e is CancellationException && !currentCoroutineContext().job.isActive) {
+                    throw e
+                }
+            },
+        )
     }
 }

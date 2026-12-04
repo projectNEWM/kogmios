@@ -72,6 +72,9 @@ internal suspend fun <T> withOptionalTimeout(
 internal interface RpcSessionHandle {
     val isOpen: Boolean
 
+    val unexpectedCloseCause: IOException?
+        get() = null
+
     fun enqueue(
         request: JsonRpcRequest,
         deferred: CompletableDeferred<JsonRpcSuccessResponse>,
@@ -117,6 +120,7 @@ internal class KtorRpcTransport(
         val ready = CompletableDeferred<RpcSessionHandle?>()
         val outgoingChannel = Channel<PendingRpc>(Channel.UNLIMITED)
         val inFlightById = ConcurrentHashMap<String, CompletableDeferred<JsonRpcSuccessResponse>>()
+        val openFlag = AtomicBoolean(true)
         val intentionalClose = AtomicBoolean(false)
         val closedOnce = AtomicBoolean(false)
         lateinit var sessionJob: Job
@@ -124,27 +128,35 @@ internal class KtorRpcTransport(
 
         val handle =
             object : RpcSessionHandle {
+                @Volatile
+                override var unexpectedCloseCause: IOException? = null
+
                 override val isOpen: Boolean
-                    get() = !closedOnce.get() && !intentionalClose.get() && sessionJob.isActive
+                    get() = openFlag.get() && !intentionalClose.get()
 
                 override fun enqueue(
                     request: JsonRpcRequest,
                     deferred: CompletableDeferred<JsonRpcSuccessResponse>,
                 ) {
-                    if (!isOpen) {
-                        deferred.completeExceptionally(IOException("WebSocket session is closed."))
+                    val existingCause = unexpectedCloseCause
+                    if (!isOpen || existingCause != null) {
+                        deferred.completeExceptionally(
+                            existingCause ?: IOException("WebSocket session is closed."),
+                        )
                         return
                     }
                     val sendResult = outgoingChannel.trySend(PendingRpc(request, deferred))
                     if (sendResult.isFailure) {
                         deferred.completeExceptionally(
-                            IOException("WebSocket outgoing channel is closed.", sendResult.exceptionOrNull()),
+                            unexpectedCloseCause
+                                ?: IOException("WebSocket outgoing channel is closed.", sendResult.exceptionOrNull()),
                         )
                     }
                 }
 
                 override suspend fun closeGracefully() {
                     intentionalClose.set(true)
+                    openFlag.set(false)
                     if (closedOnce.compareAndSet(false, true)) {
                         outgoingChannel.close()
                         drainPendingWithException(
@@ -168,19 +180,29 @@ internal class KtorRpcTransport(
             if (intentionalClose.get()) return
             if (closedOnce.compareAndSet(false, true)) {
                 outgoingChannel.close()
-                if (ready.isActive) {
-                    ready.complete(null)
-                    return
-                }
                 val ioError =
                     cause as? IOException
                         ?: IOException("WebSocket connection closed unexpectedly.", cause)
-                onUnexpectedClose(handle, ioError)
-                drainPendingWithException(
-                    outgoingChannel = outgoingChannel,
-                    inFlightById = inFlightById,
-                    exception = ioError,
-                )
+                handle.unexpectedCloseCause = ioError
+                if (ready.complete(null)) {
+                    openFlag.set(false)
+                    drainPendingWithException(
+                        outgoingChannel = outgoingChannel,
+                        inFlightById = inFlightById,
+                        exception = ioError,
+                    )
+                    return
+                }
+                try {
+                    onUnexpectedClose(handle, ioError)
+                } finally {
+                    openFlag.set(false)
+                    drainPendingWithException(
+                        outgoingChannel = outgoingChannel,
+                        inFlightById = inFlightById,
+                        exception = ioError,
+                    )
+                }
             }
         }
 
@@ -284,6 +306,13 @@ internal class KtorRpcTransport(
                                             continue
                                         }
                                         inFlightById[pending.request.id] = pending.deferred
+                                        if (closedOnce.get()) {
+                                            inFlightById.remove(pending.request.id)?.completeExceptionally(
+                                                handle.unexpectedCloseCause
+                                                    ?: CancellationException("WebSocket session closed."),
+                                            )
+                                            break
+                                        }
                                         val jsonString = OgmiosJson.mapper.writeValueAsString(pending.request)
                                         log.debug("sending: {}", jsonString)
                                         try {
@@ -314,7 +343,7 @@ internal class KtorRpcTransport(
                                 }
                                 if (coroutineContext.job.isActive && !closedOnce.get() && !intentionalClose.get()) {
                                     ready.complete(handle)
-                                } else if (ready.isActive) {
+                                } else {
                                     ready.complete(null)
                                 }
                             }
@@ -325,23 +354,17 @@ internal class KtorRpcTransport(
                         notifyUnexpectedClose(ClosedReceiveChannelException("WebSocket session ended."))
                     }
                 } catch (e: CancellationException) {
-                    if (ready.isActive) {
-                        ready.complete(null)
-                    }
+                    openFlag.set(false)
+                    ready.complete(null)
                     throw e
                 } catch (e: Throwable) {
                     if (!intentionalClose.get()) {
                         log.error("Connection Error!", e)
-                        if (ready.isActive) {
-                            ready.complete(null)
-                        } else {
-                            notifyUnexpectedClose(e)
-                        }
+                        notifyUnexpectedClose(e)
                     }
                 } finally {
-                    if (ready.isActive) {
-                        ready.complete(null)
-                    }
+                    openFlag.set(false)
+                    ready.complete(null)
                 }
             }
 
@@ -403,7 +426,7 @@ internal class InteractionContextImpl(
     override val ogmiosCompact: Boolean = false,
     override val interactionType: InteractionType = InteractionType.LONG_RUNNING,
     loggerName: String? = null,
-    internal val drainGraceMs: Long = 150L,
+    internal val drainGraceMs: Long = 500L,
     scopeDispatcher: CoroutineContext = Dispatchers.IO,
     stabilizationDelayMs: Long = 50L,
     transportFactory: ((Logger) -> RpcTransport)? = null,
@@ -432,12 +455,11 @@ internal class InteractionContextImpl(
             )
 
     private val connectionMutex = Mutex()
+    private val stateLock = Any()
     private val shutDown = AtomicBoolean(false)
 
-    @Volatile
     private var currentSession: RpcSessionHandle? = null
 
-    @Volatile
     private var uncleanDisconnectCause: IOException? = null
 
     internal val chainSyncActor = ChainSyncActor(this)
@@ -446,19 +468,35 @@ internal class InteractionContextImpl(
     internal val txSubmitActor = TxSubmitActor(this)
 
     override val isConnected: Boolean
-        get() = !shutDown.get() && currentSession?.isOpen == true
+        get() =
+            !shutDown.get() &&
+                synchronized(stateLock) {
+                    val session = currentSession
+                    session != null && session.isOpen && session.unexpectedCloseCause == null
+                }
 
     override suspend fun connect(): Boolean =
         connectionMutex.withLock {
             if (shutDown.get()) {
                 return@withLock false
             }
-            if (uncleanDisconnectCause != null) {
-                return@withLock false
-            }
-            val existing = currentSession
-            if (existing != null && existing.isOpen) {
-                return@withLock true
+            var activeFailure: IOException? = null
+            val canReuseOrBlocked: Boolean? =
+                synchronized(stateLock) {
+                    val existing = currentSession
+                    if (existing != null && (!existing.isOpen || existing.unexpectedCloseCause != null)) {
+                        currentSession = null
+                        activeFailure = classifyUnexpectedCloseLocked(existing.unexpectedCloseCause)
+                    }
+                    when {
+                        uncleanDisconnectCause != null -> false
+                        currentSession != null -> true
+                        else -> null
+                    }
+                }
+            activeFailure?.let { failActiveActors(it) }
+            if (canReuseOrBlocked != null) {
+                return@withLock canReuseOrBlocked
             }
             openSessionLocked() != null
         }
@@ -469,8 +507,10 @@ internal class InteractionContextImpl(
                 return@withLock false
             }
             closeCurrentSessionLocked()
-            uncleanDisconnectCause = null
-            resetAllActors()
+            synchronized(stateLock) {
+                uncleanDisconnectCause = null
+                resetAllActors()
+            }
             openSessionLocked() != null
         }
 
@@ -482,17 +522,31 @@ internal class InteractionContextImpl(
     internal suspend fun ensureSession(): RpcSessionHandle =
         connectionMutex.withLock {
             assertNotShutDown()
-            uncleanDisconnectCause?.let { cause ->
+            var activeFailure: IOException? = null
+            var latchedFailure: IOException? = null
+            val existingOpen =
+                synchronized(stateLock) {
+                    val existing = currentSession
+                    if (existing != null && (!existing.isOpen || existing.unexpectedCloseCause != null)) {
+                        currentSession = null
+                        activeFailure = classifyUnexpectedCloseLocked(existing.unexpectedCloseCause)
+                    }
+                    latchedFailure = uncleanDisconnectCause
+                    if (latchedFailure == null) currentSession else null
+                }
+            activeFailure?.let { failActiveActors(it) }
+            latchedFailure?.let { cause ->
                 throw IOException(
                     "WebSocket connection closed while protocol state was active; call reconnect() to establish a new session.",
                     cause,
                 )
             }
-            val existing = currentSession
-            if (existing != null && existing.isOpen) {
-                return@withLock existing
+            if (existingOpen != null) {
+                return@withLock existingOpen
             }
-            resetAllActors()
+            synchronized(stateLock) {
+                resetAllActors()
+            }
             openSessionLocked()
                 ?: throw IOException("Failed to connect to Ogmios server at $websocketHost:$websocketPort")
         }
@@ -525,8 +579,10 @@ internal class InteractionContextImpl(
             }
             closeCurrentSessionLocked()
             abandoned.forEach { it.cancel() }
-            uncleanDisconnectCause = null
-            resetAllActors()
+            synchronized(stateLock) {
+                uncleanDisconnectCause = null
+                resetAllActors()
+            }
             openSessionLocked()
                 ?: throw IOException("Failed to reconnect Ogmios session at $websocketHost:$websocketPort")
         }
@@ -536,7 +592,9 @@ internal class InteractionContextImpl(
             connectionMutex.withLock {
                 if (areAllActorsIdle()) {
                     closeCurrentSessionLocked()
-                    resetAllActors()
+                    synchronized(stateLock) {
+                        resetAllActors()
+                    }
                 }
             }
         }
@@ -548,8 +606,12 @@ internal class InteractionContextImpl(
 
     override fun shutdown() {
         if (shutDown.compareAndSet(false, true)) {
-            val sessionToClose = currentSession
-            currentSession = null
+            val sessionToClose =
+                synchronized(stateLock) {
+                    val existing = currentSession
+                    currentSession = null
+                    existing
+                }
             if (sessionToClose != null) {
                 runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(1_500L) {
@@ -570,14 +632,30 @@ internal class InteractionContextImpl(
         val opened =
             transport.openSession { closedSession, cause ->
                 onTransportClosedUnexpectedly(closedSession, cause)
+            } ?: return null
+        var activeFailure: IOException? = null
+        val accepted =
+            synchronized(stateLock) {
+                val earlyClose = opened.unexpectedCloseCause
+                if (earlyClose != null || !opened.isOpen) {
+                    activeFailure = classifyUnexpectedCloseLocked(earlyClose)
+                    null
+                } else {
+                    currentSession = opened
+                    opened
+                }
             }
-        currentSession = opened
-        return opened
+        activeFailure?.let { failActiveActors(it) }
+        return accepted
     }
 
     private suspend fun closeCurrentSessionLocked() {
-        val existing = currentSession
-        currentSession = null
+        val existing =
+            synchronized(stateLock) {
+                val current = currentSession
+                currentSession = null
+                current
+            }
         if (existing != null) {
             runCatching { existing.closeGracefully() }
         }
@@ -588,22 +666,29 @@ internal class InteractionContextImpl(
         cause: Throwable?,
     ) {
         if (shutDown.get()) return
-        if (currentSession !== closedSession) return
-        val idleAtClose = areAllActorsIdle()
-        currentSession = null
-        if (idleAtClose) {
+        var activeFailure: IOException? = null
+        synchronized(stateLock) {
+            if (currentSession !== closedSession) return
+            currentSession = null
+            activeFailure = classifyUnexpectedCloseLocked(cause)
+        }
+        activeFailure?.let { failActiveActors(it) }
+    }
+
+    private fun classifyUnexpectedCloseLocked(cause: Throwable?): IOException? =
+        if (areAllActorsIdle()) {
             log.debug("WebSocket closed while all protocol actors were Idle; will reconnect lazily on demand.")
             uncleanDisconnectCause = null
             resetAllActors()
+            null
         } else {
             val ioError =
                 cause as? IOException
                     ?: IOException("WebSocket closed unexpectedly while protocol state was active.", cause)
             log.warn("WebSocket closed while protocol state was active; auto-reconnect suppressed.", ioError)
             uncleanDisconnectCause = ioError
-            failActiveActors(ioError)
+            ioError
         }
-    }
 
     internal fun areAllActorsIdle(): Boolean =
         chainSyncActor.isIdleForDisconnect &&
