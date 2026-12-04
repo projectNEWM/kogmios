@@ -249,9 +249,11 @@ class OgmiosJsonTest {
         assertThrows<JsonMappingException> {
             mapper.readValue("""{"result":1,"method":"unknown","id":"x"}""", JsonRpcResponse::class.java)
         }
-        assertThrows<JsonMappingException> {
-            mapper.readValue("""{"type":"unknown"}""", io.newm.kogmios.protocols.model.Block::class.java)
-        }
+        val unknownBlock =
+            mapper.readValue("""{"type":"unknown","era":"leios","id":"b1","ancestor":"b0","height":99}""", io.newm.kogmios.protocols.model.Block::class.java)
+        assertThat(unknownBlock).isInstanceOf(io.newm.kogmios.protocols.model.BlockUnknown::class.java)
+        assertThat((unknownBlock as io.newm.kogmios.protocols.model.BlockUnknown).type).isEqualTo("unknown")
+        assertThat(unknownBlock.raw.path("era").textValue()).isEqualTo("leios")
 
         val voter = mapper.readValue("""{"id":"voter","role":"genesisDelegate"}""", GovernanceVoter::class.java)
         assertThat(voter).isInstanceOf(GovernanceVoterGenesisDelegate::class.java)
@@ -722,10 +724,10 @@ class OgmiosJsonTest {
             if (response.result.transaction == null) {
                 idOnlyCount++
                 assertThat(response.result.transactionId).isNotNull()
-                assertThat(response.result.transactionId!!.id).isNotEmpty()
+                assertThat(response.result.transactionId).isNotEmpty()
             } else {
                 fullTxCount++
-                assertThat(response.result.transactionId).isEqualTo(Transaction(response.result.transaction.id))
+                assertThat(response.result.transactionId).isEqualTo(response.result.transaction.id)
             }
             val serialized = mapper.writeValueAsString(response)
             val roundTrip = mapper.readValue(serialized, JsonRpcResponse::class.java) as MsgNextTransactionResponse
@@ -976,7 +978,7 @@ class OgmiosJsonTest {
                     assertThat(monitor.connect()).isTrue()
                     val nextTx = monitor.nextTransaction(includeAllFields = false)
                     assertThat(nextTx.result.transaction).isNull()
-                    assertThat(nextTx.result.transactionId).isEqualTo(Transaction("deadbeef"))
+                    assertThat(nextTx.result.transactionId).isEqualTo("deadbeef")
                 }
             }
 
