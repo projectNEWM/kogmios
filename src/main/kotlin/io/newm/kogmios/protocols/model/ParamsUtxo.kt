@@ -1,5 +1,6 @@
 package io.newm.kogmios.protocols.model
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter
 import com.fasterxml.jackson.annotation.JsonProperty
 
 sealed class ParamsUtxo : Params()
@@ -15,3 +16,8 @@ data class ParamsUtxoByAddresses(
     @get:JsonProperty("addresses")
     val addresses: List<String>,
 ) : ParamsUtxo()
+
+data object ParamsWholeUtxo : ParamsUtxo() {
+    @JsonAnyGetter
+    fun empty(): Map<String, Nothing> = emptyMap()
+}

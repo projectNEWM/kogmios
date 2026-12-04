@@ -8,5 +8,5 @@ import io.newm.kogmios.protocols.model.result.OgmiosResult
  */
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "method")
 sealed class JsonRpcSuccessResponse : JsonRpcResponse() {
-    abstract val result: OgmiosResult
+    abstract val result: OgmiosResult?
 }

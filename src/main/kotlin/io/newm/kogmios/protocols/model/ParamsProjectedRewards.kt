@@ -1,15 +1,10 @@
 package io.newm.kogmios.protocols.model
 
-import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonInclude
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class ParamsProjectedRewards(
-    @param:JsonProperty(value = "stake", required = true)
-    @get:JsonProperty("stake")
-    val stake: List<AdaRewardsInput>,
-    @param:JsonProperty(value = "scripts", required = true)
-    @get:JsonProperty("scripts")
-    val scripts: List<String>,
-    @param:JsonProperty(value = "keys", required = true)
-    @get:JsonProperty("keys")
-    val keys: List<String>,
+    val stake: List<AdaRewardsInput>? = null,
+    val scripts: List<String>? = null,
+    val keys: List<String>? = null,
 ) : Params()

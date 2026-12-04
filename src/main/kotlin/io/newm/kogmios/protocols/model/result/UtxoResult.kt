@@ -1,7 +1,7 @@
 package io.newm.kogmios.protocols.model.result
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
-
 import io.newm.kogmios.protocols.model.Script
 import io.newm.kogmios.protocols.model.Transaction
 import io.newm.kogmios.protocols.model.UtxoOutputValue
@@ -19,6 +19,7 @@ class UtxoResult :
     override fun hashCode(): Int = super.hashCode()
 }
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class UtxoResultItem(
     @param:JsonProperty(value = "transaction", required = true)
     @get:JsonProperty("transaction")
