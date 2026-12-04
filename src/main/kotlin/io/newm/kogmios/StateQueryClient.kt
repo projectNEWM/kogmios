@@ -91,7 +91,7 @@ interface StateQueryClient : Client {
     suspend fun eraSummaries(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): MsgQueryEraSummariesResponse
 
     /**
-     * Get the genesis configuration for any era: "byron", "shelley", "alonzo", "conway"
+     * Get the genesis configuration for any era with genesis (e.g. "byron", "shelley", "alonzo", "conway", "dijkstra").
      */
     suspend fun genesisConfig(
         era: GenesisEra,

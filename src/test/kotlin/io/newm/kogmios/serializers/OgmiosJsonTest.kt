@@ -33,6 +33,7 @@ import io.newm.kogmios.protocols.model.GovernanceVoterGenesisDelegate
 import io.newm.kogmios.protocols.model.InformationGovernanceAction
 import io.newm.kogmios.protocols.model.MetadataBytes
 import io.newm.kogmios.protocols.model.MetadataInteger
+import io.newm.kogmios.protocols.model.MetadataJson
 import io.newm.kogmios.protocols.model.MetadataList
 import io.newm.kogmios.protocols.model.MetadataMap
 import io.newm.kogmios.protocols.model.MetadataString
@@ -265,10 +266,14 @@ class OgmiosJsonTest {
     }
 
     @Test
-    fun `metadata codecs and formatting handle unordered map entries unknown fields cycles and malformed inputs`() {
-        val complexJson =
+    fun `metadata codecs and formatting handle unordered map entries NoSchema fallback cycles and malformed inputs`() {
+        val unorderedDetailedJson =
+            """{"map":[{"v":{"bytes":"cafe"},"k":{"list":[{"string":"nested-key"}]}},{"v":{"list":[{"int":-99},{"map":[]},{"list":[]}]},"k":{"map":[{"v":{"string":"inner-val"},"k":{"int":1}}]}}]}"""
+        val decodedValue = mapper.readValue(unorderedDetailedJson, MetadataValue::class.java) as MetadataMap
+        val complexJsonWithExtraFields =
             """{"ignoredBefore":{"nested":[1,2,3]},"map":[{"extraEntryField":[true],"v":{"afterTag":"skip","bytes":"cafe"},"k":{"list":[{"string":"nested-key","ignoredScalar":9}]}},{"v":{"list":[{"int":-99},{"map":[]},{"list":[]}]},"k":{"map":[{"v":{"string":"inner-val"},"k":{"int":1}}]}}],"ignoredAfter":{"a":"b"}}"""
-        val decoded = mapper.readValue(complexJson, MetadataValue::class.java) as MetadataMap
+        val decoded = mapper.readValue(complexJsonWithExtraFields, MetadataMap::class.java)
+        assertThat(decodedValue.toString()).isEqualTo(decoded.toString())
         assertThat(decoded).hasSize(2)
         val entries = decoded.entries.toList()
         val firstKey = entries[0].key as MetadataList
@@ -280,6 +285,14 @@ class OgmiosJsonTest {
         assertThat(secondValue[0]).isEqualTo(MetadataInteger(BigInteger.valueOf(-99)))
         assertThat(secondValue[1] as MetadataMap).isEmpty()
         assertThat(secondValue[2] as MetadataList).isEmpty()
+        assertThrows<JsonMappingException> {
+            OgmiosJson.strictMapper.readValue(complexJsonWithExtraFields, MetadataMap::class.java)
+        }
+
+        val fallbackFromExtraFields = mapper.readValue(complexJsonWithExtraFields, MetadataValue::class.java)
+        assertThat(fallbackFromExtraFields).isInstanceOf(MetadataJson::class.java)
+        assertThat(mapper.readTree(mapper.writeValueAsString(fallbackFromExtraFields)))
+            .isEqualTo(mapper.readTree(complexJsonWithExtraFields))
 
         assertThat(MetadataMap().toString()).isEqualTo("MetadataMap()")
         assertThat(MetadataList().toString()).isEqualTo("MetadataList([])")
@@ -323,33 +336,79 @@ class OgmiosJsonTest {
         assertThrows<JsonMappingException> { mapper.writeValueAsString(cyclicKeyMap) }
 
         listOf(
+            """123""",
+            """"raw-text"""",
+            """[]""",
             """{}""",
             """{"unknown":1}""",
             """{"int":1,"string":"conflict"}""",
             """{"int":"not-an-int"}""",
-            """{"int":1.5}""",
-            """{"string":123}""",
-            """{"bytes":null}""",
-            """{"list":{}}""",
-            """{"list":[123]}""",
+            """{"list":["not-detailed"]}""",
+            """{"map":[123]}""",
+        ).forEach { noSchemaJson ->
+            val metadataJson = mapper.readValue(noSchemaJson, MetadataValue::class.java)
+            assertThat(metadataJson).isInstanceOf(MetadataJson::class.java)
+            assertThat(mapper.readTree(mapper.writeValueAsString(metadataJson)))
+                .isEqualTo(mapper.readTree(noSchemaJson))
+        }
+
+        val deepNoSchemaDepth = 8_191
+        val deepNoSchemaJson =
+            buildString {
+                repeat(deepNoSchemaDepth) { append("""{"a":1,"nested":[""") }
+                append("42")
+                repeat(deepNoSchemaDepth) { append("]}") }
+            }
+        val deepNoSchemaReorderedJson =
+            buildString {
+                repeat(deepNoSchemaDepth) { append("""{"nested":[""") }
+                append("42")
+                repeat(deepNoSchemaDepth) { append("""],"a":1}""") }
+            }
+        val decodedDeepNoSchema = mapper.readValue(deepNoSchemaJson, MetadataValue::class.java) as MetadataJson
+        val reorderedDeepNoSchema = mapper.readValue(deepNoSchemaReorderedJson, MetadataValue::class.java) as MetadataJson
+        assertThat(decodedDeepNoSchema).isEqualTo(reorderedDeepNoSchema)
+        assertThat(decodedDeepNoSchema.hashCode()).isEqualTo(reorderedDeepNoSchema.hashCode())
+        assertThat(hashSetOf(decodedDeepNoSchema)).contains(reorderedDeepNoSchema)
+        assertThat(decodedDeepNoSchema.toString()).startsWith("""MetadataJson(value={"a":1,"nested":[""")
+        val roundTripDeepNoSchema =
+            mapper.readValue(mapper.writeValueAsString(decodedDeepNoSchema), MetadataValue::class.java)
+        assertThat(roundTripDeepNoSchema).isEqualTo(decodedDeepNoSchema)
+
+        listOf(
+            """{}""",
+            """{"unknown":1}""",
+            """{"int":1}""",
             """{"map":{}}""",
             """{"map":[123]}""",
             """{"map":[{}]}""",
             """{"map":[{"k":{"int":1}}]}""",
             """{"map":[{"v":{"int":1}}]}""",
             """{"map":[{"k":null,"v":{"int":1}}]}""",
+            """{"map":[{"k":{"int":"bad"},"v":{"int":1}}]}""",
             """123""",
             """[]""",
-        ).forEach { invalid ->
+        ).forEach { invalidMap ->
             assertThrows<JsonMappingException> {
-                mapper.readValue(invalid, MetadataValue::class.java)
+                mapper.readValue(invalidMap, MetadataMap::class.java)
+            }
+        }
+        listOf(
+            """{}""",
+            """{"unknown":1}""",
+            """{"int":1}""",
+            """{"list":{}}""",
+            """{"list":[123]}""",
+            """{"list":[{"string":123}]}""",
+            """123""",
+            """[]""",
+        ).forEach { invalidList ->
+            assertThrows<JsonMappingException> {
+                mapper.readValue(invalidList, MetadataList::class.java)
             }
         }
         assertThrows<JsonMappingException> {
-            mapper.readValue("""{"int":1}""", MetadataMap::class.java)
-        }
-        assertThrows<JsonMappingException> {
-            mapper.readValue("""{"int":1}""", MetadataList::class.java)
+            mapper.readValue("", MetadataValue::class.java)
         }
     }
 
@@ -445,9 +504,11 @@ class OgmiosJsonTest {
         assertThrows<JsonMappingException> {
             mapper.readValue("""{"result":1,"method":"unknown","id":"x"}""", JsonRpcResponse::class.java)
         }
-        assertThrows<JsonMappingException> {
-            mapper.readValue("""{"type":"unknown"}""", io.newm.kogmios.protocols.model.Block::class.java)
-        }
+        val unknownBlock =
+            mapper.readValue("""{"type":"unknown","era":"leios","id":"b1","ancestor":"b0","height":99}""", io.newm.kogmios.protocols.model.Block::class.java)
+        assertThat(unknownBlock).isInstanceOf(io.newm.kogmios.protocols.model.BlockUnknown::class.java)
+        assertThat((unknownBlock as io.newm.kogmios.protocols.model.BlockUnknown).type).isEqualTo("unknown")
+        assertThat(unknownBlock.raw.path("era").textValue()).isEqualTo("leios")
 
         val voter = mapper.readValue("""{"id":"voter","role":"genesisDelegate"}""", GovernanceVoter::class.java)
         assertThat(voter).isInstanceOf(GovernanceVoterGenesisDelegate::class.java)

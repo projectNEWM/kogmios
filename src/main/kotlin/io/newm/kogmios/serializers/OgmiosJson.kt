@@ -15,12 +15,14 @@ import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.module.kotlin.KotlinFeature
 import com.fasterxml.jackson.module.kotlin.KotlinModule
 import io.newm.kogmios.protocols.messages.JsonRpcResponse
+import io.newm.kogmios.protocols.model.MetadataJson
 import io.newm.kogmios.protocols.model.MetadataList
 import io.newm.kogmios.protocols.model.MetadataMap
 import io.newm.kogmios.protocols.model.MetadataValue
 import io.newm.kogmios.protocols.model.PointDetailOrOrigin
 import io.newm.kogmios.protocols.model.PointOrOrigin
 import io.newm.kogmios.protocols.model.UtxoOutputValue
+import io.newm.kogmios.protocols.model.serializers.MetadataJsonSerializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListDeserializer
 import io.newm.kogmios.protocols.model.serializers.MetadataListSerializer
 import io.newm.kogmios.protocols.model.serializers.MetadataMapDeserializer
@@ -48,10 +50,12 @@ internal object OgmiosJson {
             addSerializer(UtxoOutputValue::class.java, UtxoOutputValueSerializer())
             addDeserializer(UtxoOutputValue::class.java, UtxoOutputValueDeserializer())
             addDeserializer(MetadataValue::class.java, MetadataValueDeserializer())
+            addSerializer(MetadataJson::class.java, MetadataJsonSerializer())
             addSerializer(MetadataMap::class.java, MetadataMapSerializer())
             addDeserializer(MetadataMap::class.java, MetadataMapDeserializer())
             addSerializer(MetadataList::class.java, MetadataListSerializer())
             addDeserializer(MetadataList::class.java, MetadataListDeserializer())
+            registerGeneratedOgmiosCodecs()
         }
 
     val mapper =
@@ -77,6 +81,12 @@ internal object OgmiosJson {
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build()
+
+    val strictMapper: JsonMapper =
+        mapper
+            .rebuild()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build()
 }
 
 private object InstantSerializer : JsonSerializer<Instant>() {
@@ -90,15 +100,20 @@ private object InstantSerializer : JsonSerializer<Instant>() {
 }
 
 private object InstantDeserializer : StdDeserializer<Instant>(Instant::class.java) {
+    private val subNanosecondRegex = Regex("""(\.\d{9})\d+(?=[Zz]|[+-]\d{2}:\d{2}$)""")
+
     override fun deserialize(
         parser: JsonParser,
         context: DeserializationContext
-    ): Instant =
-        try {
-            Instant.parse(parser.valueAsString)
+    ): Instant {
+        val raw = parser.valueAsString
+        return try {
+            val normalized = raw?.replace(subNanosecondRegex, "$1") ?: ""
+            Instant.parse(normalized)
         } catch (exception: IllegalArgumentException) {
-            throw context.weirdStringException(parser.valueAsString, Instant::class.java, exception.message)
+            throw context.weirdStringException(raw, Instant::class.java, exception.message)
         }
+    }
 }
 
 private object LongResultDeserializer : StdDeserializer<LongResult>(LongResult::class.java) {

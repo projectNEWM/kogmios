@@ -25,4 +25,5 @@ data class UnsupportedEraFaultData(
     @param:JsonProperty(value = "unsupportedEra", required = true)
     @get:JsonProperty("unsupportedEra")
     val unsupportedEra: String,
+    val hints: EvaluateTransactionDeserializationError? = null,
 ) : FaultData

@@ -1,6 +1,12 @@
 package io.newm.kogmios.protocols.model
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.annotation.JsonSerialize
+import io.newm.kogmios.serializers.DeepJsonNodeSerializer
+import io.newm.kogmios.serializers.jsonNodeHashCode
+import io.newm.kogmios.serializers.jsonNodeToString
+import io.newm.kogmios.serializers.jsonNodesEqual
 import java.math.BigInteger
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -147,6 +153,7 @@ private fun appendScalarOrPushContainer(
         is MetadataString,
         is MetadataInteger,
         is MetadataBytes,
+        is MetadataJson,
         -> {
             builder.append(value.toString())
             false
@@ -170,3 +177,14 @@ data class MetadataBytes(
     @get:JsonProperty("bytes")
     val bytes: String,
 ) : MetadataValue
+
+data class MetadataJson(
+    @get:JsonSerialize(using = DeepJsonNodeSerializer::class)
+    val value: JsonNode,
+) : MetadataValue {
+    override fun equals(other: Any?): Boolean = this === other || (other is MetadataJson && jsonNodesEqual(value, other.value))
+
+    override fun hashCode(): Int = jsonNodeHashCode(value)
+
+    override fun toString(): String = "MetadataJson(value=${jsonNodeToString(value)})"
+}
