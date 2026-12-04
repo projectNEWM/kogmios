@@ -7,8 +7,7 @@ import io.newm.kogmios.protocols.model.PointOrOrigin
 import java.util.UUID
 
 /**
- * Acquire a ledger state for the Local State Query miniprotocol. If you don't specify a ChainPoint argument,
- * the ledger tip will be acquired.
+ * Acquire an explicit ledger state point (or origin) for the Local State Query miniprotocol.
  */
 
 data class MsgAcquire(

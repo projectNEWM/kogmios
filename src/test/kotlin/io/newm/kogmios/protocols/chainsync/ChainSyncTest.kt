@@ -3,9 +3,8 @@ package io.newm.kogmios.protocols.chainsync
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import com.google.common.truth.Truth.assertThat
-import io.newm.kogmios.Client.Companion.DEFAULT_REQUEST_TIMEOUT_MS
-import io.newm.kogmios.Client.Companion.INFINITE_REQUEST_TIMEOUT_MS
 import io.newm.kogmios.createChainSyncClient
+import io.newm.kogmios.createInteractionContext
 import io.newm.kogmios.exception.KogmiosException
 import io.newm.kogmios.protocols.model.BlockPraos
 import io.newm.kogmios.protocols.model.OriginString
@@ -467,81 +466,54 @@ class ChainSyncTest {
             root.level = Level.INFO
 
             val log = LoggerFactory.getLogger("ChainSync")
-            createChainSyncClient(
+            createInteractionContext(
                 websocketHost = TEST_HOST,
                 websocketPort = TEST_PORT,
                 secure = TEST_SECURE,
                 ogmiosCompact = true,
-            ).use { client ->
-                val connectResult = client.connect()
+            ).use { context ->
+                val client = createChainSyncClient(context)
+                val connectResult = context.connect()
                 assertThat(connectResult).isTrue()
                 assertThat(client.isConnected).isTrue()
 
-                val intersectResponse =
-                    client.findIntersect(
-                        listOf(
-//                            // preprod
-//                            // last byron block
-                            PointDetail(
-                                slot = 84242L,
-                                id = "45899e8002b27df291e09188bfe3aeb5397ac03546a7d0ead93aa2500860f1af",
-                            ),
-//                    // last alonzo block
-//                    PointDetail(
-//                        slot = 3542390L,
-//                        id = "f93e682d5b91a94d8660e748aef229c19cb285bfb9830db48941d6a78183d81f"
-//                    )
-                            // plomin hardfork block - mainnet
-//                            PointDetail(
-//                                slot = 146620747L,
-//                                id = "152f9c9e84f00b123f146623cff32faa8b4d7df4284c99322a67574b18074038"
-//                            )
-                        ),
-                    )
-//                assertThat(intersectResponse).isNotNull()
-//                assertThat(intersectResponse.result).isInstanceOf(IntersectionFoundResult::class.java)
-//                assertThat((intersectResponse.result.intersection as PointDetail).slot).isEqualTo(
-//                    84242L,
-//                )
-
                 var lastLogged = Instant.EPOCH
-                var isTip = false
-                while (true) {
-                    val response =
-                        client.nextBlock(
-                            timeoutMs =
-                                if (isTip) {
-                                    // if we're on tip, wait forever for next block to arrive
-                                    INFINITE_REQUEST_TIMEOUT_MS
-                                } else {
-                                    DEFAULT_REQUEST_TIMEOUT_MS
-                                },
-                        )
-                    when (response.result) {
-                        is RollBackward -> {
-                            log.info("RollBackward: ${response.result.point}")
-                        }
+                client
+                    .resume(
+                        points =
+                            listOf(
+                                PointDetail(
+                                    slot = 84242L,
+                                    id = "45899e8002b27df291e09188bfe3aeb5397ac03546a7d0ead93aa2500860f1af",
+                                ),
+                            ),
+                        inFlight = 100,
+                    ).collect { response ->
+                        when (response.result) {
+                            is RollBackward -> {
+                                log.info("RollBackward: ${response.result.point}")
+                            }
 
-                        is RollForward -> {
-                            val rollForward = response.result
-                            val blockHeight = (rollForward.block as BlockPraos).height
-                            val tipBlockHeight = max(blockHeight, rollForward.tip.height)
-                            isTip = blockHeight == tipBlockHeight
-                            val now = Instant.now()
-                            val fiveSecondsAgo = now.minusSeconds(5L)
-                            if (isTip || fiveSecondsAgo.isAfter(lastLogged)) {
-                                val percent =
-                                    floor(blockHeight.toDouble() / tipBlockHeight.toDouble() * 10000.0) / 100.0
-                                log.info(
-                                    "RollForward: block $blockHeight of $tipBlockHeight: %.2f%% sync'd".format(
-                                        percent,
-                                    ),
-                                )
-                                lastLogged = now
+                            is RollForward -> {
+                                val rollForward = response.result
+                                val blockHeight = (rollForward.block as BlockPraos).height
+                                val tipBlockHeight = max(blockHeight, rollForward.tip.height)
+                                val isTip = blockHeight == tipBlockHeight
+                                val now = Instant.now()
+                                val fiveSecondsAgo = now.minusSeconds(5L)
+                                if (isTip || fiveSecondsAgo.isAfter(lastLogged)) {
+                                    val percent =
+                                        floor(blockHeight.toDouble() / tipBlockHeight.toDouble() * 10000.0) / 100.0
+                                    log.info(
+                                        "RollForward: block $blockHeight of $tipBlockHeight: %.2f%% sync'd".format(
+                                            percent,
+                                        ),
+                                    )
+                                    lastLogged = now
+                                }
                             }
                         }
                     }
-                }
             }
         }
 }
