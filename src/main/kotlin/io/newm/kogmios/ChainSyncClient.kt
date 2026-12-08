@@ -62,6 +62,7 @@ fun createChainSyncClient(
                 secure = secure,
                 ogmiosCompact = ogmiosCompact,
                 loggerName = loggerName,
+                requireExplicitConnect = true,
             ),
         ownsContext = true,
     )

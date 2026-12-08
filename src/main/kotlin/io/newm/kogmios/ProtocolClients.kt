@@ -1,5 +1,6 @@
 package io.newm.kogmios
 
+import io.newm.kogmios.protocols.messages.Fields
 import io.newm.kogmios.protocols.messages.HasTransaction
 import io.newm.kogmios.protocols.messages.MsgAcquireMempoolResponse
 import io.newm.kogmios.protocols.messages.MsgAcquireResponse
@@ -12,17 +13,27 @@ import io.newm.kogmios.protocols.messages.MsgNextTransaction
 import io.newm.kogmios.protocols.messages.MsgNextTransactionResponse
 import io.newm.kogmios.protocols.messages.MsgQuery
 import io.newm.kogmios.protocols.messages.MsgQueryBlockHeightResponse
+import io.newm.kogmios.protocols.messages.MsgQueryConstitutionResponse
+import io.newm.kogmios.protocols.messages.MsgQueryConstitutionalCommitteeResponse
+import io.newm.kogmios.protocols.messages.MsgQueryDelegateRepresentativesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEpochResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEraStartResponse
 import io.newm.kogmios.protocols.messages.MsgQueryEraSummariesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryGenesisConfigResponse
+import io.newm.kogmios.protocols.messages.MsgQueryGovernanceProposalsResponse
+import io.newm.kogmios.protocols.messages.MsgQueryLedgerTipResponse
 import io.newm.kogmios.protocols.messages.MsgQueryLiveStakeDistributionResponse
 import io.newm.kogmios.protocols.messages.MsgQueryNetworkStartTimeResponse
+import io.newm.kogmios.protocols.messages.MsgQueryNoncesResponse
+import io.newm.kogmios.protocols.messages.MsgQueryOperationalCertificatesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryProjectedRewardsResponse
 import io.newm.kogmios.protocols.messages.MsgQueryProtocolParametersResponse
 import io.newm.kogmios.protocols.messages.MsgQueryRewardAccountSummariesResponse
+import io.newm.kogmios.protocols.messages.MsgQueryRewardsProvenanceResponse
+import io.newm.kogmios.protocols.messages.MsgQueryStakePoolsPerformancesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryStakePoolsResponse
 import io.newm.kogmios.protocols.messages.MsgQueryTipResponse
+import io.newm.kogmios.protocols.messages.MsgQueryTreasuryAndReservesResponse
 import io.newm.kogmios.protocols.messages.MsgQueryUtxoResponse
 import io.newm.kogmios.protocols.messages.MsgReleaseMempoolResponse
 import io.newm.kogmios.protocols.messages.MsgReleaseResponse
@@ -30,7 +41,10 @@ import io.newm.kogmios.protocols.messages.MsgSizeOfMempool
 import io.newm.kogmios.protocols.messages.MsgSizeOfMempoolResponse
 import io.newm.kogmios.protocols.messages.MsgSubmitTxResponse
 import io.newm.kogmios.protocols.model.GenesisEra
+import io.newm.kogmios.protocols.model.GovernanceProposalReference
+import io.newm.kogmios.protocols.model.ParamsDelegateRepresentatives
 import io.newm.kogmios.protocols.model.ParamsGenesisConfig
+import io.newm.kogmios.protocols.model.ParamsGovernanceProposals
 import io.newm.kogmios.protocols.model.ParamsPoolParameters
 import io.newm.kogmios.protocols.model.ParamsProjectedRewards
 import io.newm.kogmios.protocols.model.ParamsRewardAccountSummaries
@@ -40,6 +54,7 @@ import io.newm.kogmios.protocols.model.PointOrOrigin
 import io.newm.kogmios.protocols.model.StakePool
 import io.newm.kogmios.protocols.model.result.AcquireResult
 import io.newm.kogmios.protocols.model.result.HealthResult
+import io.newm.kogmios.protocols.model.result.UtxoResultItem
 import kotlinx.coroutines.flow.Flow
 
 internal abstract class BaseProtocolClient(
@@ -119,11 +134,34 @@ internal class StateQueryClientImpl(
         pools: List<String>,
         timeoutMs: Long,
     ): MsgQueryStakePoolsResponse =
+        stakePools(
+            params = ParamsPoolParameters(stakePools = pools.map { StakePool(it) }),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun stakePools(
+        pools: List<String>?,
+        includeStake: Boolean?,
+        timeoutMs: Long,
+    ): MsgQueryStakePoolsResponse =
+        stakePools(
+            params =
+                ParamsPoolParameters(
+                    stakePools = pools?.map { StakePool(it) },
+                    includeStake = includeStake,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun stakePools(
+        params: ParamsPoolParameters,
+        timeoutMs: Long,
+    ): MsgQueryStakePoolsResponse =
         context.stateQueryActor.query(
             request =
                 MsgQuery(
                     method = MsgQuery.METHOD_QUERY_LEDGER_STATE_STAKE_POOLS,
-                    params = ParamsPoolParameters(pools.map { StakePool(it) }),
+                    params = params,
                 ),
             timeoutMs = timeoutMs,
         )
@@ -150,11 +188,34 @@ internal class StateQueryClientImpl(
         stakeAddresses: List<String>,
         timeoutMs: Long,
     ): MsgQueryRewardAccountSummariesResponse =
+        rewardAccountSummaries(
+            params = ParamsRewardAccountSummaries(keys = stakeAddresses),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun rewardAccountSummaries(
+        stakeAddresses: List<String>?,
+        scripts: List<String>?,
+        timeoutMs: Long,
+    ): MsgQueryRewardAccountSummariesResponse =
+        rewardAccountSummaries(
+            params =
+                ParamsRewardAccountSummaries(
+                    keys = stakeAddresses,
+                    scripts = scripts,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun rewardAccountSummaries(
+        params: ParamsRewardAccountSummaries,
+        timeoutMs: Long,
+    ): MsgQueryRewardAccountSummariesResponse =
         context.stateQueryActor.query(
             request =
                 MsgQuery(
                     method = MsgQuery.METHOD_QUERY_LEDGER_STATE_REWARD_ACCOUNT_SUMMARIES,
-                    params = ParamsRewardAccountSummaries(stakeAddresses),
+                    params = params,
                 ),
             timeoutMs = timeoutMs,
         )
@@ -222,6 +283,99 @@ internal class StateQueryClientImpl(
             timeoutMs = timeoutMs,
         )
 
+    override suspend fun constitution(timeoutMs: Long): MsgQueryConstitutionResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_CONSTITUTION),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun constitutionalCommittee(timeoutMs: Long): MsgQueryConstitutionalCommitteeResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_CONSTITUTIONAL_COMMITTEE),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun delegateRepresentatives(
+        keys: List<String>?,
+        scripts: List<String>?,
+        timeoutMs: Long,
+    ): MsgQueryDelegateRepresentativesResponse =
+        delegateRepresentatives(
+            params = ParamsDelegateRepresentatives(keys = keys, scripts = scripts),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun delegateRepresentatives(
+        params: ParamsDelegateRepresentatives,
+        timeoutMs: Long,
+    ): MsgQueryDelegateRepresentativesResponse =
+        context.stateQueryActor.query(
+            request =
+                MsgQuery(
+                    method = MsgQuery.METHOD_QUERY_LEDGER_STATE_DELEGATE_REPRESENTATIVES,
+                    params = params,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun governanceProposals(
+        proposals: List<GovernanceProposalReference>?,
+        timeoutMs: Long,
+    ): MsgQueryGovernanceProposalsResponse =
+        governanceProposals(
+            params = ParamsGovernanceProposals(proposals = proposals),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun governanceProposals(
+        params: ParamsGovernanceProposals,
+        timeoutMs: Long,
+    ): MsgQueryGovernanceProposalsResponse =
+        context.stateQueryActor.query(
+            request =
+                MsgQuery(
+                    method = MsgQuery.METHOD_QUERY_LEDGER_STATE_GOVERNANCE_PROPOSALS,
+                    params = params,
+                ),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun nonces(timeoutMs: Long): MsgQueryNoncesResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_NONCES),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun operationalCertificates(timeoutMs: Long): MsgQueryOperationalCertificatesResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_OPERATIONAL_CERTIFICATES),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun rewardsProvenance(timeoutMs: Long): MsgQueryRewardsProvenanceResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_REWARDS_PROVENANCE),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun stakePoolsPerformances(timeoutMs: Long): MsgQueryStakePoolsPerformancesResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_STAKE_POOLS_PERFORMANCES),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun ledgerTip(timeoutMs: Long): MsgQueryLedgerTipResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_TIP),
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun treasuryAndReserves(timeoutMs: Long): MsgQueryTreasuryAndReservesResponse =
+        context.stateQueryActor.query(
+            request = MsgQuery(method = MsgQuery.METHOD_QUERY_LEDGER_STATE_TREASURY_AND_RESERVES),
+            timeoutMs = timeoutMs,
+        )
+
     override suspend fun health(): HealthResult = context.health()
 }
 
@@ -250,8 +404,20 @@ internal class TxMonitorClientImpl(
         )
 
     override suspend fun nextTransaction(timeoutMs: Long): MsgNextTransactionResponse =
+        nextTransaction(
+            includeAllFields = true,
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun nextTransaction(
+        includeAllFields: Boolean,
+        timeoutMs: Long,
+    ): MsgNextTransactionResponse =
         context.txMonitorActor.queryMempool(
-            request = MsgNextTransaction(),
+            request =
+                MsgNextTransaction(
+                    params = if (includeAllFields) Fields("all") else Fields(fields = null),
+                ),
             timeoutMs = timeoutMs,
         )
 }
@@ -269,5 +435,16 @@ internal class TxSubmitClientImpl(
     override suspend fun evaluate(
         tx: String,
         timeoutMs: Long,
-    ): MsgEvaluateTxResponse = context.txSubmitActor.evaluate(tx, timeoutMs)
+    ): MsgEvaluateTxResponse =
+        evaluate(
+            tx = tx,
+            additionalUtxo = null,
+            timeoutMs = timeoutMs,
+        )
+
+    override suspend fun evaluate(
+        tx: String,
+        additionalUtxo: List<UtxoResultItem>?,
+        timeoutMs: Long,
+    ): MsgEvaluateTxResponse = context.txSubmitActor.evaluate(tx = tx, additionalUtxo = additionalUtxo, timeoutMs = timeoutMs)
 }

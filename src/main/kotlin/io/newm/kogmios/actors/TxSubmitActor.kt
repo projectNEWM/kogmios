@@ -2,6 +2,7 @@ package io.newm.kogmios.actors
 
 import io.newm.kogmios.InteractionContextImpl
 import io.newm.kogmios.protocols.messages.Cbor
+import io.newm.kogmios.protocols.messages.EvaluateTxParams
 import io.newm.kogmios.protocols.messages.JsonRpcRequest
 import io.newm.kogmios.protocols.messages.JsonRpcSuccessResponse
 import io.newm.kogmios.protocols.messages.MsgEvaluateTx
@@ -9,6 +10,7 @@ import io.newm.kogmios.protocols.messages.MsgEvaluateTxResponse
 import io.newm.kogmios.protocols.messages.MsgSubmitTx
 import io.newm.kogmios.protocols.messages.MsgSubmitTxResponse
 import io.newm.kogmios.protocols.messages.SubmitOrEvalTx
+import io.newm.kogmios.protocols.model.result.UtxoResultItem
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
@@ -85,12 +87,20 @@ internal class TxSubmitActor(
 
     suspend fun evaluate(
         tx: String,
+        additionalUtxo: List<UtxoResultItem>? = null,
         timeoutMs: Long,
     ): MsgEvaluateTxResponse {
         val reply = CompletableDeferred<JsonRpcSuccessResponse>()
         inbox.send(
             RequestCmd(
-                request = MsgEvaluateTx(params = SubmitOrEvalTx(Cbor(tx))),
+                request =
+                    MsgEvaluateTx(
+                        params =
+                            EvaluateTxParams(
+                                transaction = Cbor(tx),
+                                additionalUtxo = additionalUtxo,
+                            ),
+                    ),
                 timeoutMs = timeoutMs,
                 reply = reply,
             ),

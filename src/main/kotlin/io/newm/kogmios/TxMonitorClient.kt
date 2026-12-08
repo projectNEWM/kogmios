@@ -34,7 +34,16 @@ interface TxMonitorClient : Client {
     /**
      * Request the next mempool transaction from an acquired snapshot.
      */
-    suspend fun nextTransaction(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): MsgNextTransactionResponse
+    suspend fun nextTransaction(timeoutMs: Long): MsgNextTransactionResponse
+
+    /**
+     * Request the next mempool transaction from an acquired snapshot, optionally requesting full transaction details
+     * (`includeAllFields = true`, default) or transaction identifiers only (`includeAllFields = false`).
+     */
+    suspend fun nextTransaction(
+        includeAllFields: Boolean = true,
+        timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
+    ): MsgNextTransactionResponse
 }
 
 fun createTxMonitorClient(context: InteractionContext): TxMonitorClient = TxMonitorClientImpl(context.asInternal())
@@ -61,6 +70,7 @@ fun createTxMonitorClient(
                 secure = secure,
                 ogmiosCompact = ogmiosCompact,
                 loggerName = loggerName,
+                requireExplicitConnect = true,
             ),
         ownsContext = true,
     )

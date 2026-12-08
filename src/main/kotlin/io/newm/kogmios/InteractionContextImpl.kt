@@ -21,9 +21,9 @@ import io.newm.kogmios.actors.StateQueryActor
 import io.newm.kogmios.actors.TxMonitorActor
 import io.newm.kogmios.actors.TxSubmitActor
 import io.newm.kogmios.exception.KogmiosException
+import io.newm.kogmios.protocols.messages.JsonRpcEnvelope
 import io.newm.kogmios.protocols.messages.JsonRpcErrorResponse
 import io.newm.kogmios.protocols.messages.JsonRpcRequest
-import io.newm.kogmios.protocols.messages.JsonRpcResponse
 import io.newm.kogmios.protocols.messages.JsonRpcSuccessResponse
 import io.newm.kogmios.protocols.model.fault.InternalErrorFault
 import io.newm.kogmios.protocols.model.fault.StringFaultData
@@ -119,7 +119,7 @@ internal class KtorRpcTransport(
         if (closed.get()) return null
         val ready = CompletableDeferred<RpcSessionHandle?>()
         val outgoingChannel = Channel<PendingRpc>(Channel.UNLIMITED)
-        val inFlightById = ConcurrentHashMap<String, CompletableDeferred<JsonRpcSuccessResponse>>()
+        val inFlightById = ConcurrentHashMap<String, PendingRequest>()
         val openFlag = AtomicBoolean(true)
         val intentionalClose = AtomicBoolean(false)
         val closedOnce = AtomicBoolean(false)
@@ -235,34 +235,11 @@ internal class KtorRpcTransport(
                                             is Frame.Text -> {
                                                 val jsonString = frame.readText()
                                                 log.debug("received: {}", jsonString)
-                                                val response = deserializeResponse(jsonString)
-                                                when (response) {
-                                                    is JsonRpcErrorResponse -> {
-                                                        log.error("response: {}", response)
-                                                        val pending = inFlightById.remove(response.id)
-                                                        if (pending == null) {
-                                                            log.warn("No error handler found for: {}", response.id)
-                                                        } else {
-                                                            pending.completeExceptionally(
-                                                                KogmiosException(
-                                                                    message = response.error.message,
-                                                                    cause = response.cause ?: IOException(),
-                                                                    jsonRpcErrorResponse = response,
-                                                                ),
-                                                            )
-                                                        }
-                                                    }
-
-                                                    is JsonRpcSuccessResponse -> {
-                                                        log.debug("response: {}", response)
-                                                        val pending = inFlightById.remove(response.id)
-                                                        if (pending == null) {
-                                                            log.warn("No handler found for: {}", response.id)
-                                                        } else {
-                                                            pending.complete(response)
-                                                        }
-                                                    }
-                                                }
+                                                dispatchIncomingMessage(
+                                                    jsonString = jsonString,
+                                                    pendingRequests = inFlightById,
+                                                    log = log,
+                                                )
                                             }
 
                                             is Frame.Close -> {
@@ -305,9 +282,14 @@ internal class KtorRpcTransport(
                                         if (pending.deferred.isCompleted) {
                                             continue
                                         }
-                                        inFlightById[pending.request.id] = pending.deferred
+                                        inFlightById[pending.request.id] =
+                                            PendingRequest(
+                                                id = pending.request.id,
+                                                method = pending.request.method,
+                                                deferred = pending.deferred,
+                                            )
                                         if (closedOnce.get()) {
-                                            inFlightById.remove(pending.request.id)?.completeExceptionally(
+                                            inFlightById.remove(pending.request.id)?.deferred?.completeExceptionally(
                                                 handle.unexpectedCloseCause
                                                     ?: CancellationException("WebSocket session closed."),
                                             )
@@ -384,29 +366,9 @@ internal class KtorRpcTransport(
         }
     }
 
-    private fun deserializeResponse(jsonString: String): JsonRpcResponse =
-        try {
-            OgmiosJson.mapper.readValue(jsonString, JsonRpcResponse::class.java)
-        } catch (e: Throwable) {
-            val idRegex =
-                """"id":"([^:{},]*: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})""""
-                    .toRegex()
-            val id = idRegex.find(jsonString)?.let { it.groupValues[1] } ?: "-1"
-            JsonRpcErrorResponse(
-                error =
-                    InternalErrorFault(
-                        code = -1,
-                        message = "Error parsing JsonRpcResponse!",
-                        data = StringFaultData(jsonString),
-                    ),
-                id = id,
-                cause = e,
-            )
-        }
-
     private fun drainPendingWithException(
         outgoingChannel: Channel<PendingRpc>,
-        inFlightById: ConcurrentHashMap<String, CompletableDeferred<JsonRpcSuccessResponse>>,
+        inFlightById: ConcurrentHashMap<String, PendingRequest>,
         exception: Throwable,
     ) {
         while (true) {
@@ -414,7 +376,153 @@ internal class KtorRpcTransport(
             unsent.deferred.completeExceptionally(exception)
         }
         inFlightById.keys.toList().forEach { key ->
-            inFlightById.remove(key)?.completeExceptionally(exception)
+            inFlightById.remove(key)?.deferred?.completeExceptionally(exception)
+        }
+    }
+
+    internal data class PendingRequest(
+        val id: String,
+        val method: String,
+        val deferred: CompletableDeferred<JsonRpcSuccessResponse>,
+    )
+
+    internal sealed interface EnvelopeParseResult {
+        data class Success(
+            val envelope: JsonRpcEnvelope,
+            val rawJson: String,
+        ) : EnvelopeParseResult
+
+        data class Failure(
+            val rawJson: String,
+            val cause: Throwable,
+        ) : EnvelopeParseResult
+    }
+
+    internal companion object {
+        internal fun parseEnvelopeResult(jsonString: String): EnvelopeParseResult =
+            try {
+                EnvelopeParseResult.Success(
+                    envelope = OgmiosJson.decodeEnvelope(jsonString),
+                    rawJson = jsonString,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EnvelopeParseResult.Failure(
+                    rawJson = jsonString,
+                    cause = e,
+                )
+            }
+
+        internal fun dispatchIncomingMessage(
+            jsonString: String,
+            pendingRequests: ConcurrentHashMap<String, PendingRequest>,
+            log: Logger,
+        ) {
+            dispatchEnvelope(
+                parseResult = parseEnvelopeResult(jsonString),
+                pendingRequests = pendingRequests,
+                log = log,
+            )
+        }
+
+        internal fun dispatchEnvelope(
+            parseResult: EnvelopeParseResult,
+            pendingRequests: ConcurrentHashMap<String, PendingRequest>,
+            log: Logger,
+        ) {
+            val (envelope, rawJson) =
+                when (parseResult) {
+                    is EnvelopeParseResult.Failure -> {
+                        log.error(
+                            "Received malformed JSON-RPC envelope; keeping WebSocket session active. payload={}",
+                            parseResult.rawJson,
+                            parseResult.cause,
+                        )
+                        return
+                    }
+
+                    is EnvelopeParseResult.Success -> {
+                        parseResult.envelope to parseResult.rawJson
+                    }
+                }
+
+            val correlationId = envelope.correlationId
+            val pendingRequest = correlationId?.let { pendingRequests.remove(it) }
+
+            val response =
+                try {
+                    OgmiosJson.decodeResponse(
+                        envelope = envelope,
+                        expectedMethod = pendingRequest?.method,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    JsonRpcErrorResponse(
+                        error =
+                            InternalErrorFault(
+                                code = -1,
+                                message = "Error parsing JsonRpcResponse!",
+                                data = StringFaultData(rawJson),
+                            ),
+                        id = correlationId,
+                        cause = e,
+                    )
+                }
+
+            when (response) {
+                is JsonRpcErrorResponse -> {
+                    log.error("response: {}", response)
+                    if (pendingRequest != null) {
+                        pendingRequest.deferred.completeExceptionally(
+                            KogmiosException(
+                                message = response.error.message,
+                                cause = response.cause ?: IOException(response.error.message),
+                                jsonRpcErrorResponse = response,
+                            ),
+                        )
+                    } else {
+                        log.error(
+                            "No pending request handler found for JSON-RPC error (id={}): {}",
+                            correlationId,
+                            response.error,
+                        )
+                        log.debug("pendingRequests keys: {}", pendingRequests.keys)
+                    }
+                }
+
+                is JsonRpcSuccessResponse -> {
+                    log.debug("response: {}", response)
+                    if (pendingRequest != null) {
+                        if (envelope.method != null && envelope.method != pendingRequest.method) {
+                            val mismatchError =
+                                JsonRpcErrorResponse(
+                                    error =
+                                        InternalErrorFault(
+                                            code = -1,
+                                            message =
+                                                "Mismatched JSON-RPC response method '${envelope.method}' for pending '${pendingRequest.method}'",
+                                            data = StringFaultData(rawJson),
+                                        ),
+                                    id = correlationId,
+                                )
+                            log.error("response method mismatch: {}", mismatchError)
+                            pendingRequest.deferred.completeExceptionally(
+                                KogmiosException(
+                                    message = mismatchError.error.message,
+                                    cause = IOException(mismatchError.error.message),
+                                    jsonRpcErrorResponse = mismatchError,
+                                ),
+                            )
+                        } else {
+                            pendingRequest.deferred.complete(response)
+                        }
+                    } else {
+                        log.warn("No handler found for: {}", correlationId)
+                    }
+                }
+            }
         }
     }
 }
@@ -429,6 +537,7 @@ internal class InteractionContextImpl(
     internal val drainGraceMs: Long = 500L,
     scopeDispatcher: CoroutineContext = Dispatchers.IO,
     stabilizationDelayMs: Long = 50L,
+    private val requireExplicitConnect: Boolean = false,
     transportFactory: ((Logger) -> RpcTransport)? = null,
 ) : InteractionContext,
     CoroutineScope {
@@ -460,6 +569,8 @@ internal class InteractionContextImpl(
 
     private var currentSession: RpcSessionHandle? = null
 
+    private var hasConnectedOnce: Boolean = false
+
     private var uncleanDisconnectCause: IOException? = null
 
     internal val chainSyncActor = ChainSyncActor(this)
@@ -472,7 +583,7 @@ internal class InteractionContextImpl(
             !shutDown.get() &&
                 synchronized(stateLock) {
                     val session = currentSession
-                    session != null && session.isOpen && session.unexpectedCloseCause == null
+                    session != null && session.isOpen
                 }
 
     override suspend fun connect(): Boolean =
@@ -498,7 +609,13 @@ internal class InteractionContextImpl(
             if (canReuseOrBlocked != null) {
                 return@withLock canReuseOrBlocked
             }
-            openSessionLocked() != null
+            val session = openSessionLocked()
+            if (session != null) {
+                synchronized(stateLock) {
+                    hasConnectedOnce = true
+                }
+            }
+            session != null
         }
 
     override suspend fun reconnect(): Boolean =
@@ -511,7 +628,13 @@ internal class InteractionContextImpl(
                 uncleanDisconnectCause = null
                 resetAllActors()
             }
-            openSessionLocked() != null
+            val session = openSessionLocked()
+            if (session != null) {
+                synchronized(stateLock) {
+                    hasConnectedOnce = true
+                }
+            }
+            session != null
         }
 
     override suspend fun health(): HealthResult {
@@ -526,6 +649,9 @@ internal class InteractionContextImpl(
             var latchedFailure: IOException? = null
             val existingOpen =
                 synchronized(stateLock) {
+                    if (requireExplicitConnect && !hasConnectedOnce) {
+                        throw IllegalStateException("Client is not connected! Call connect() first!")
+                    }
                     val existing = currentSession
                     if (existing != null && (!existing.isOpen || existing.unexpectedCloseCause != null)) {
                         currentSession = null
