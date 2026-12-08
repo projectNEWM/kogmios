@@ -2,12 +2,14 @@ package io.newm.kogmios.protocols.model.serializers
 
 import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.core.JsonParser
-import com.fasterxml.jackson.core.JsonToken
+import com.fasterxml.jackson.databind.BeanProperty
 import com.fasterxml.jackson.databind.DeserializationContext
+import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.JsonSerializer
 import com.fasterxml.jackson.databind.SerializerProvider
+import com.fasterxml.jackson.databind.deser.ContextualDeserializer
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -22,23 +24,33 @@ import io.newm.kogmios.serializers.DeepJsonNodeSerializer
 import java.util.Collections
 import java.util.IdentityHashMap
 
-internal class MetadataValueDeserializer : StdDeserializer<MetadataValue>(MetadataValue::class.java) {
+internal class MetadataValueDeserializer(
+    private val allowNull: Boolean = false,
+) : StdDeserializer<MetadataValue>(MetadataValue::class.java),
+    ContextualDeserializer {
+    override fun createContextual(
+        ctxt: DeserializationContext,
+        property: BeanProperty?,
+    ): JsonDeserializer<*> =
+        if (property != null) {
+            MetadataValueDeserializer(allowNull = true)
+        } else {
+            this
+        }
+
+    override fun getNullValue(context: DeserializationContext): MetadataValue? =
+        if (allowNull) {
+            null
+        } else {
+            context.reportInputMismatch(MetadataValue::class.java, "MetadataValue cannot be null")
+        }
+
     override fun deserialize(
         parser: JsonParser,
         context: DeserializationContext
     ): MetadataValue {
-        val startToken =
-            parser.currentToken()
-                ?: parser.nextToken()
-                ?: return context.reportInputMismatch(MetadataValue::class.java, "unexpected end of metadata stream")
-        val node = context.readTree(parser)
-        if (node.isMissingNode) {
-            return context.reportInputMismatch(MetadataValue::class.java, "unexpected end of metadata stream")
-        }
-        if (startToken != JsonToken.START_OBJECT) {
-            return MetadataJson(node)
-        }
-        return tryDecodeDetailedMetadata(node) ?: MetadataJson(node)
+        val node = readMetadataTree(parser, context, MetadataValue::class.java)
+        return decodeMetadataValueIteratively(node, context)
     }
 }
 
@@ -53,17 +65,41 @@ internal class MetadataJsonSerializer : JsonSerializer<MetadataJson>() {
 }
 
 internal class MetadataMapDeserializer : StdDeserializer<MetadataMap>(MetadataMap::class.java) {
+    override fun getNullValue(context: DeserializationContext): MetadataMap = context.reportInputMismatch(MetadataMap::class.java, "MetadataMap cannot be null")
+
     override fun deserialize(
         parser: JsonParser,
         context: DeserializationContext
-    ): MetadataMap = deserializeDetailedMetadata(parser, context, this, MetadataMap::class.java) as MetadataMap
+    ): MetadataMap {
+        val node = readMetadataTree(parser, context, MetadataMap::class.java)
+        if (node !is ObjectNode) {
+            return context.reportInputMismatch(MetadataMap::class.java, "Expected object for MetadataMap")
+        }
+        val mapField = if (node.size() == 1) node.get("map") else null
+        return if (mapField is ArrayNode && isDetailedMapEntries(mapField)) {
+            decodeDetailedMetadataMapIteratively(mapField, context)
+        } else {
+            decodeUntaggedMetadataMapIteratively(node, context)
+        }
+    }
 }
 
 internal class MetadataListDeserializer : StdDeserializer<MetadataList>(MetadataList::class.java) {
+    override fun getNullValue(context: DeserializationContext): MetadataList = context.reportInputMismatch(MetadataList::class.java, "MetadataList cannot be null")
+
     override fun deserialize(
         parser: JsonParser,
         context: DeserializationContext
-    ): MetadataList = deserializeDetailedMetadata(parser, context, this, MetadataList::class.java) as MetadataList
+    ): MetadataList {
+        val node = readMetadataTree(parser, context, MetadataList::class.java)
+        val elements =
+            when {
+                node is ArrayNode -> node
+                node is ObjectNode && node.size() == 1 && node.get("list") is ArrayNode -> node.get("list") as ArrayNode
+                else -> return context.reportInputMismatch(MetadataList::class.java, "Expected array or list wrapper for MetadataList")
+            }
+        return decodeMetadataListIteratively(elements, context)
+    }
 }
 
 internal class MetadataMapSerializer : JsonSerializer<MetadataMap>() {
@@ -86,6 +122,21 @@ internal class MetadataListSerializer : JsonSerializer<MetadataList>() {
     }
 }
 
+private fun readMetadataTree(
+    parser: JsonParser,
+    context: DeserializationContext,
+    targetType: Class<out MetadataValue>,
+): JsonNode {
+    if (parser.currentToken() == null && parser.nextToken() == null) {
+        context.reportInputMismatch<MetadataValue>(targetType, "unexpected end of metadata stream")
+    }
+    val node = context.readTree(parser)
+    if (node == null || node.isMissingNode) {
+        context.reportInputMismatch<MetadataValue>(targetType, "unexpected end of metadata stream")
+    }
+    return node
+}
+
 private object PushedContainer
 
 private sealed interface DecodeFrame
@@ -97,7 +148,7 @@ private class DecodeListFrame(
     var awaitingElement: Boolean = false,
 ) : DecodeFrame
 
-private class DecodeMapFrame(
+private class DecodeDetailedMapFrame(
     val array: ArrayNode,
     val map: MetadataMap,
     var index: Int = 0,
@@ -107,13 +158,64 @@ private class DecodeMapFrame(
     var awaitingValue: Boolean = false,
 ) : DecodeFrame
 
-private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
+private class DecodeUntaggedMapFrame(
+    val entries: Iterator<Map.Entry<String, JsonNode>>,
+    val map: MetadataMap,
+    var pendingKey: MetadataString? = null,
+) : DecodeFrame
+
+private fun decodeMetadataValueIteratively(
+    root: JsonNode,
+    context: DeserializationContext,
+): MetadataValue {
     val stack = ArrayDeque<DecodeFrame>()
-    when (val initial = decodeImmediateOrPush(root, stack)) {
-        null -> return null
+    when (val initial = decodeNodeOrPush(root, stack, context)) {
         is MetadataValue -> return initial
-        PushedContainer -> Unit
+        PushedContainer -> return runDecodeLoop(stack, context)
+        else -> return context.reportInputMismatch(MetadataValue::class.java, "Unsupported metadata value: ${root.nodeType}")
     }
+}
+
+private fun decodeDetailedMetadataMapIteratively(
+    entriesNode: ArrayNode,
+    context: DeserializationContext,
+): MetadataMap {
+    if (entriesNode.isEmpty) {
+        return MetadataMap()
+    }
+    val stack = ArrayDeque<DecodeFrame>()
+    stack.addLast(DecodeDetailedMapFrame(entriesNode, MetadataMap()))
+    return runDecodeLoop(stack, context) as MetadataMap
+}
+
+private fun decodeUntaggedMetadataMapIteratively(
+    objectNode: ObjectNode,
+    context: DeserializationContext,
+): MetadataMap {
+    if (objectNode.isEmpty) {
+        return MetadataMap()
+    }
+    val stack = ArrayDeque<DecodeFrame>()
+    stack.addLast(DecodeUntaggedMapFrame(objectNode.properties().iterator(), MetadataMap()))
+    return runDecodeLoop(stack, context) as MetadataMap
+}
+
+private fun decodeMetadataListIteratively(
+    arrayNode: ArrayNode,
+    context: DeserializationContext,
+): MetadataList {
+    if (arrayNode.isEmpty) {
+        return MetadataList()
+    }
+    val stack = ArrayDeque<DecodeFrame>()
+    stack.addLast(DecodeListFrame(arrayNode, MetadataList()))
+    return runDecodeLoop(stack, context) as MetadataList
+}
+
+private fun runDecodeLoop(
+    stack: ArrayDeque<DecodeFrame>,
+    context: DeserializationContext,
+): MetadataValue {
     var completedChild: MetadataValue? = null
     outer@ while (stack.isNotEmpty()) {
         when (val frame = stack.last()) {
@@ -124,11 +226,7 @@ private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
                 }
                 while (frame.index < frame.array.size()) {
                     val elementNode = frame.array.get(frame.index++)
-                    when (val step = decodeImmediateOrPush(elementNode, stack)) {
-                        null -> {
-                            return null
-                        }
-
+                    when (val step = decodeNodeOrPush(elementNode, stack, context)) {
                         is MetadataValue -> {
                             frame.list.add(step)
                         }
@@ -143,17 +241,13 @@ private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
                 stack.removeLast()
             }
 
-            is DecodeMapFrame -> {
+            is DecodeDetailedMapFrame -> {
                 if (frame.awaitingKey) {
                     frame.awaitingKey = false
                     val entryKey = completedChild!!
                     val valueNode = frame.pendingValueNode!!
                     frame.pendingValueNode = null
-                    when (val valueStep = decodeImmediateOrPush(valueNode, stack)) {
-                        null -> {
-                            return null
-                        }
-
+                    when (val valueStep = decodeNodeOrPush(valueNode, stack, context)) {
                         is MetadataValue -> {
                             frame.map[entryKey] = valueStep
                         }
@@ -172,17 +266,10 @@ private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
                 }
                 while (frame.index < frame.array.size()) {
                     val entryNode = frame.array.get(frame.index++)
-                    if (entryNode !is ObjectNode || entryNode.size() != 2) {
-                        return null
-                    }
-                    val keyNode = entryNode.get("k") ?: return null
-                    val valueNode = entryNode.get("v") ?: return null
+                    val keyNode = entryNode.get("k")
+                    val valueNode = entryNode.get("v")
                     val decodedKey =
-                        when (val keyStep = decodeImmediateOrPush(keyNode, stack)) {
-                            null -> {
-                                return null
-                            }
-
+                        when (val keyStep = decodeNodeOrPush(keyNode, stack, context)) {
                             is MetadataValue -> {
                                 keyStep
                             }
@@ -194,14 +281,10 @@ private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
                             }
 
                             else -> {
-                                return null
+                                return context.reportInputMismatch(MetadataMap::class.java, "Unsupported metadata map key")
                             }
                         }
-                    when (val valueStep = decodeImmediateOrPush(valueNode, stack)) {
-                        null -> {
-                            return null
-                        }
-
+                    when (val valueStep = decodeNodeOrPush(valueNode, stack, context)) {
                         is MetadataValue -> {
                             frame.map[decodedKey] = valueStep
                         }
@@ -216,288 +299,105 @@ private fun tryDecodeDetailedMetadata(root: JsonNode): MetadataValue? {
                 completedChild = frame.map
                 stack.removeLast()
             }
+
+            is DecodeUntaggedMapFrame -> {
+                val pendingKey = frame.pendingKey
+                if (pendingKey != null) {
+                    frame.map[pendingKey] = completedChild!!
+                    frame.pendingKey = null
+                }
+                while (frame.entries.hasNext()) {
+                    val (fieldName, fieldValue) = frame.entries.next()
+                    val key = MetadataString(fieldName)
+                    when (val valueStep = decodeNodeOrPush(fieldValue, stack, context)) {
+                        is MetadataValue -> {
+                            frame.map[key] = valueStep
+                        }
+
+                        PushedContainer -> {
+                            frame.pendingKey = key
+                            continue@outer
+                        }
+                    }
+                }
+                completedChild = frame.map
+                stack.removeLast()
+            }
         }
     }
-    return completedChild
+    return completedChild!!
 }
 
-private fun decodeImmediateOrPush(
+private fun decodeNodeOrPush(
     node: JsonNode,
     stack: ArrayDeque<DecodeFrame>,
-): Any? {
-    if (node !is ObjectNode || node.size() != 1) {
-        return null
-    }
-    val fieldName = node.fieldNames().next()
-    val child = node.get(fieldName) ?: return null
-    return when (fieldName) {
-        "int" -> {
-            if (child.isIntegralNumber) MetadataInteger(child.bigIntegerValue()) else null
-        }
-
-        "string" -> {
-            if (child.isTextual) MetadataString(child.textValue()) else null
-        }
-
-        "bytes" -> {
-            if (child.isTextual) MetadataBytes(child.textValue()) else null
-        }
-
-        "list" -> {
-            if (child !is ArrayNode) {
-                null
-            } else {
-                val list = MetadataList()
-                if (child.isEmpty) {
-                    list
-                } else {
-                    stack.addLast(DecodeListFrame(child, list))
-                    PushedContainer
-                }
-            }
-        }
-
-        "map" -> {
-            if (child !is ArrayNode) {
-                null
-            } else {
-                val map = MetadataMap()
-                if (child.isEmpty) {
-                    map
-                } else {
-                    stack.addLast(DecodeMapFrame(child, map))
-                    PushedContainer
-                }
-            }
-        }
-
-        else -> {
-            null
-        }
-    }
-}
-
-private sealed interface ReadFrame
-
-private class WrapperFrame(
-    val expectedType: Class<out MetadataValue>,
-    var value: MetadataValue? = null,
-) : ReadFrame
-
-private class ListFrame(
-    val list: MetadataList,
-) : ReadFrame
-
-private class MapArrayFrame(
-    val map: MetadataMap,
-) : ReadFrame
-
-private class MapEntryFrame(
-    val map: MetadataMap,
-    var key: MetadataValue? = null,
-    var value: MetadataValue? = null,
-    var awaitingKey: Boolean = false,
-) : ReadFrame
-
-private fun deserializeDetailedMetadata(
-    parser: JsonParser,
     context: DeserializationContext,
-    deserializer: StdDeserializer<*>,
-    rootExpectedType: Class<out MetadataValue>,
-): MetadataValue {
-    val startToken = parser.currentToken() ?: parser.nextToken()
-    if (startToken != JsonToken.START_OBJECT) {
-        return context.reportInputMismatch(rootExpectedType, "expected metadata object")
-    }
-    val stack = ArrayDeque<ReadFrame>()
-    stack.addLast(WrapperFrame(rootExpectedType))
-    while (stack.isNotEmpty()) {
-        when (val frame = stack.last()) {
-            is WrapperFrame -> {
-                when (parser.nextToken()) {
-                    JsonToken.END_OBJECT -> {
-                        val completed =
-                            frame.value
-                                ?: return context.reportInputMismatch(frame.expectedType, "unknown metadata value")
-                        stack.removeLast()
-                        if (stack.isEmpty()) {
-                            return completed
-                        }
-                        when (val parent = stack.last()) {
-                            is ListFrame -> {
-                                parent.list.add(completed)
-                            }
-
-                            is MapEntryFrame -> {
-                                if (parent.awaitingKey) {
-                                    parent.key = completed
-                                } else {
-                                    parent.value = completed
-                                }
-                            }
-
-                            is WrapperFrame,
-                            is MapArrayFrame,
-                            -> {
-                                return context.reportInputMismatch(frame.expectedType, "unexpected parent metadata frame")
-                            }
-                        }
-                    }
-
-                    JsonToken.FIELD_NAME -> {
-                        val fieldName = parser.currentName()
-                        val valueToken =
-                            parser.nextToken()
-                                ?: return context.reportInputMismatch(frame.expectedType, "unexpected end of metadata value")
-                        when (fieldName) {
-                            "int" -> {
-                                if (frame.expectedType != MetadataValue::class.java || frame.value != null) {
-                                    return context.reportInputMismatch(frame.expectedType, "unexpected int metadata tag")
-                                }
-                                if (valueToken != JsonToken.VALUE_NUMBER_INT) {
-                                    return context.reportInputMismatch(MetadataInteger::class.java, "expected integer metadata value")
-                                }
-                                frame.value = MetadataInteger(parser.bigIntegerValue)
-                            }
-
-                            "string" -> {
-                                if (frame.expectedType != MetadataValue::class.java || frame.value != null) {
-                                    return context.reportInputMismatch(frame.expectedType, "unexpected string metadata tag")
-                                }
-                                if (valueToken != JsonToken.VALUE_STRING) {
-                                    return context.reportInputMismatch(MetadataString::class.java, "expected string metadata value")
-                                }
-                                frame.value = MetadataString(parser.text)
-                            }
-
-                            "bytes" -> {
-                                if (frame.expectedType != MetadataValue::class.java || frame.value != null) {
-                                    return context.reportInputMismatch(frame.expectedType, "unexpected bytes metadata tag")
-                                }
-                                if (valueToken != JsonToken.VALUE_STRING) {
-                                    return context.reportInputMismatch(MetadataBytes::class.java, "expected bytes metadata value")
-                                }
-                                frame.value = MetadataBytes(parser.text)
-                            }
-
-                            "list" -> {
-                                val allowsList =
-                                    frame.expectedType == MetadataValue::class.java ||
-                                        frame.expectedType == MetadataList::class.java
-                                if (!allowsList || frame.value != null) {
-                                    return context.reportInputMismatch(frame.expectedType, "unexpected list metadata tag")
-                                }
-                                if (valueToken != JsonToken.START_ARRAY) {
-                                    return context.reportInputMismatch(MetadataList::class.java, "expected metadata list array")
-                                }
-                                val list = MetadataList()
-                                frame.value = list
-                                stack.addLast(ListFrame(list))
-                            }
-
-                            "map" -> {
-                                val allowsMap =
-                                    frame.expectedType == MetadataValue::class.java ||
-                                        frame.expectedType == MetadataMap::class.java
-                                if (!allowsMap || frame.value != null) {
-                                    return context.reportInputMismatch(frame.expectedType, "unexpected map metadata tag")
-                                }
-                                if (valueToken != JsonToken.START_ARRAY) {
-                                    return context.reportInputMismatch(MetadataMap::class.java, "expected metadata map array")
-                                }
-                                val map = MetadataMap()
-                                frame.value = map
-                                stack.addLast(MapArrayFrame(map))
-                            }
-
-                            else -> {
-                                if (!context.handleUnknownProperty(parser, deserializer, frame.expectedType, fieldName)) {
-                                    parser.skipChildren()
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        return context.reportInputMismatch(frame.expectedType, "unexpected token in metadata value")
-                    }
-                }
-            }
-
-            is ListFrame -> {
-                when (parser.nextToken()) {
-                    JsonToken.END_ARRAY -> stack.removeLast()
-                    JsonToken.START_OBJECT -> stack.addLast(WrapperFrame(MetadataValue::class.java))
-                    else -> return context.reportInputMismatch(MetadataValue::class.java, "expected metadata object in list")
-                }
-            }
-
-            is MapArrayFrame -> {
-                when (parser.nextToken()) {
-                    JsonToken.END_ARRAY -> stack.removeLast()
-                    JsonToken.START_OBJECT -> stack.addLast(MapEntryFrame(frame.map))
-                    else -> return context.reportInputMismatch(MetadataMap::class.java, "expected metadata map entry object")
-                }
-            }
-
-            is MapEntryFrame -> {
-                when (parser.nextToken()) {
-                    JsonToken.END_OBJECT -> {
-                        val entryKey =
-                            frame.key
-                                ?: return context.reportInputMismatch(MetadataMap::class.java, "missing metadata map key")
-                        val entryValue =
-                            frame.value
-                                ?: return context.reportInputMismatch(MetadataMap::class.java, "missing metadata map value")
-                        frame.map[entryKey] = entryValue
-                        stack.removeLast()
-                    }
-
-                    JsonToken.FIELD_NAME -> {
-                        val fieldName = parser.currentName()
-                        val valueToken =
-                            parser.nextToken()
-                                ?: return context.reportInputMismatch(MetadataMap::class.java, "unexpected end of metadata map entry")
-                        when (fieldName) {
-                            "k" -> {
-                                if (frame.key != null) {
-                                    return context.reportInputMismatch(MetadataMap::class.java, "duplicate metadata map key")
-                                }
-                                if (valueToken != JsonToken.START_OBJECT) {
-                                    return context.reportInputMismatch(MetadataValue::class.java, "expected metadata key object")
-                                }
-                                frame.awaitingKey = true
-                                stack.addLast(WrapperFrame(MetadataValue::class.java))
-                            }
-
-                            "v" -> {
-                                if (frame.value != null) {
-                                    return context.reportInputMismatch(MetadataMap::class.java, "duplicate metadata map value")
-                                }
-                                if (valueToken != JsonToken.START_OBJECT) {
-                                    return context.reportInputMismatch(MetadataValue::class.java, "expected metadata value object")
-                                }
-                                frame.awaitingKey = false
-                                stack.addLast(WrapperFrame(MetadataValue::class.java))
-                            }
-
-                            else -> {
-                                if (!context.handleUnknownProperty(parser, deserializer, MetadataMap::class.java, fieldName)) {
-                                    parser.skipChildren()
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        return context.reportInputMismatch(MetadataMap::class.java, "unexpected token in metadata map entry")
-                    }
-                }
+): Any {
+    if (node is ObjectNode) {
+        if (node.size() == 1) {
+            val (key, value) = node.properties().first()
+            when (key) {
+                "int" -> if (value.isIntegralNumber) return MetadataInteger(value.bigIntegerValue())
+                "string" -> if (value.isTextual) return MetadataString(value.textValue())
+                "bytes" -> if (value.isTextual && isHexBytes(value.textValue())) return MetadataBytes(value.textValue())
+                "list" -> if (value is ArrayNode) return pushListOrEmpty(value, stack)
+                "map" -> if (value is ArrayNode && isDetailedMapEntries(value)) return pushDetailedMapOrEmpty(value, stack)
             }
         }
+        return pushUntaggedMapOrEmpty(node, stack)
     }
-    return context.reportInputMismatch(rootExpectedType, "unexpected end of metadata stream")
+    return when {
+        node is ArrayNode -> pushListOrEmpty(node, stack)
+        node.isIntegralNumber -> MetadataInteger(node.bigIntegerValue())
+        node.isTextual -> MetadataString(node.textValue())
+        else -> context.reportInputMismatch(MetadataValue::class.java, "Unsupported metadata value: ${node.nodeType}")
+    }
 }
+
+private fun pushListOrEmpty(
+    arrayNode: ArrayNode,
+    stack: ArrayDeque<DecodeFrame>,
+): Any =
+    if (arrayNode.isEmpty) {
+        MetadataList()
+    } else {
+        stack.addLast(DecodeListFrame(arrayNode, MetadataList()))
+        PushedContainer
+    }
+
+private fun pushDetailedMapOrEmpty(
+    arrayNode: ArrayNode,
+    stack: ArrayDeque<DecodeFrame>,
+): Any =
+    if (arrayNode.isEmpty) {
+        MetadataMap()
+    } else {
+        stack.addLast(DecodeDetailedMapFrame(arrayNode, MetadataMap()))
+        PushedContainer
+    }
+
+private fun pushUntaggedMapOrEmpty(
+    objectNode: ObjectNode,
+    stack: ArrayDeque<DecodeFrame>,
+): Any =
+    if (objectNode.isEmpty) {
+        MetadataMap()
+    } else {
+        stack.addLast(DecodeUntaggedMapFrame(objectNode.properties().iterator(), MetadataMap()))
+        PushedContainer
+    }
+
+private fun isDetailedMapEntries(node: JsonNode): Boolean =
+    node.isArray &&
+        node.all { entry ->
+            entry.isObject && entry.size() == 2 && entry.has("k") && entry.has("v")
+        }
+
+private fun isHexBytes(value: String): Boolean =
+    value.length % 2 == 0 &&
+        value.all { char ->
+            char in '0'..'9' || char in 'a'..'f' || char in 'A'..'F'
+        }
 
 private sealed interface WriteFrame
 
