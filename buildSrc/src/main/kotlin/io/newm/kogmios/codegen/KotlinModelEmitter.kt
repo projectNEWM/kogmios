@@ -1155,6 +1155,8 @@ object KotlinModelEmitter {
         sb.appendLine("import com.fasterxml.jackson.databind.deser.std.StdDeserializer")
         sb.appendLine("import io.newm.kogmios.serializers.DeepJsonNodeSerializer")
         sb.appendLine("import io.newm.kogmios.serializers.GeneratedUnionSupport")
+        sb.appendLine("import io.newm.kogmios.serializers.jsonNodeHashCode")
+        sb.appendLine("import io.newm.kogmios.serializers.jsonNodesEqual")
         sb.appendLine()
         sb.appendLine("sealed interface Script")
         sb.appendLine()
@@ -1181,7 +1183,18 @@ object KotlinModelEmitter {
                 )
             val extraLines =
                 if (lang == "native") {
-                    listOf("override fun toString(): String = \"ScriptNative(json=<omitted>, cbor=${'$'}cbor)\"")
+                    listOf(
+                        "override fun equals(other: Any?): Boolean {",
+                        "    if (this === other) return true",
+                        "    if (other !is ScriptNative) return false",
+                        "    if (cbor != other.cbor) return false",
+                        "    return jsonNodesEqual(json, other.json)",
+                        "}",
+                        "",
+                        "override fun hashCode(): Int = 31 * jsonNodeHashCode(json) + (cbor?.hashCode() ?: 0)",
+                        "",
+                        "override fun toString(): String = \"ScriptNative(json=<omitted>, cbor=${'$'}cbor)\"",
+                    )
                 } else {
                     emptyList()
                 }
