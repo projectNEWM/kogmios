@@ -25,7 +25,7 @@ data class CredentialAlreadyRegisteredFaultData(
     @param:JsonProperty(value = "knownCredential", required = true)
     @get:JsonProperty("knownCredential")
     val knownCredential: String,
-    @param:JsonProperty("from")
+    @param:JsonProperty(value = "from", required = true)
     @get:JsonProperty("from")
-    val from: String? = null,
+    val from: String,
 ) : FaultData

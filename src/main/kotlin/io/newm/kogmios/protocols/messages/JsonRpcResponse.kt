@@ -8,5 +8,5 @@ import io.newm.kogmios.protocols.Const.JSONRPC_VERSION
 sealed class JsonRpcResponse {
     val jsonrpc: String = JSONRPC_VERSION
 
-    abstract val id: String
+    abstract val id: String?
 }

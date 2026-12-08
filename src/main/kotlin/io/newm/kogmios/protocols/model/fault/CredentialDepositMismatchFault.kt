@@ -27,7 +27,7 @@ data class CredentialDepositMismatchFaultData(
     @param:JsonProperty(value = "providedDeposit", required = true)
     @get:JsonProperty("providedDeposit")
     val providedDeposit: Ada,
-    @param:JsonProperty(value = "expectedDeposit", required = true)
+    @param:JsonProperty("expectedDeposit")
     @get:JsonProperty("expectedDeposit")
-    val expectedDeposit: Ada,
+    val expectedDeposit: Ada? = null,
 ) : FaultData
